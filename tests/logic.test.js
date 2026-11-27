@@ -1,0 +1,207 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MAX_TASKS,
+  emptyState,
+  logicalToday,
+  addDays,
+  dayItems,
+  currentTask,
+  rollOver,
+  planDraft,
+  savePlan,
+  completeTask,
+  undoTask,
+  daysOnList,
+  streakInfo,
+  historyDays,
+  topTaskStats,
+  totalDone,
+  isValidState,
+} from '../js/logic.js';
+
+let counter = 0;
+const makeId = () => `t${++counter}`;
+const texts = (...list) => list.map((text) => ({ text }));
+
+// Write the list for night + 1 on that night, which is what counts toward the streak.
+function planNight(state, night) {
+  savePlan(state, addDays(night, 1), night, texts('task'), makeId);
+}
+
+test('the day starts at 4am', () => {
+  assert.equal(logicalToday(new Date(2026, 10, 28, 3, 59)), '2026-11-27');
+  assert.equal(logicalToday(new Date(2026, 10, 28, 4, 0)), '2026-11-28');
+  assert.equal(logicalToday(new Date(2026, 0, 1, 1, 0)), '2025-12-31');
+});
+
+test('addDays crosses months, years and daylight saving', () => {
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(addDays('2026-03-01', -1), '2026-02-28');
+  assert.equal(addDays('2026-03-08', 1), '2026-03-09');
+  assert.equal(addDays('2026-11-01', 1), '2026-11-02');
+});
+
+test('savePlan trims, skips blanks and caps the list at six', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-27', texts(' a ', '', 'b', 'c', 'd', 'e', 'f', 'g'), makeId);
+  const items = dayItems(state, '2026-11-28');
+  assert.equal(items.length, MAX_TASKS);
+  assert.deepEqual(items.map((t) => t.text), ['a', 'b', 'c', 'd', 'e', 'f']);
+  assert.equal(state.plans['2026-11-28'].plannedOn, '2026-11-27');
+});
+
+test('saving an empty list removes it', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-28', texts('a'), makeId);
+  savePlan(state, '2026-11-28', '2026-11-28', texts(''), makeId);
+  assert.equal(state.plans['2026-11-28'], undefined);
+});
+
+test('the current task is the first unfinished one', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-28', texts('a', 'b', 'c'), makeId);
+  const [a, b] = dayItems(state, '2026-11-28');
+  assert.equal(currentTask(state, '2026-11-28').id, a.id);
+  completeTask(state, a.id, '2026-11-28');
+  assert.equal(currentTask(state, '2026-11-28').id, b.id);
+  undoTask(state, a.id);
+  assert.equal(currentTask(state, '2026-11-28').id, a.id);
+});
+
+test('rollOver carries unfinished tasks to a day with no list', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-26', texts('a', 'b', 'c'), makeId);
+  const [a, , c] = dayItems(state, '2026-11-27');
+  completeTask(state, a.id, '2026-11-27');
+
+  assert.equal(rollOver(state, '2026-11-28'), true);
+  const today = dayItems(state, '2026-11-28');
+  assert.deepEqual(today.map((t) => t.text), ['b', 'c']);
+  assert.equal(state.plans['2026-11-28'].auto, true);
+  assert.equal(daysOnList(state, c.id, '2026-11-28'), 2);
+
+  // Nothing happens once today has a list.
+  assert.equal(rollOver(state, '2026-11-28'), false);
+});
+
+test('rollOver does nothing when everything was finished', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-26', texts('a'), makeId);
+  completeTask(state, dayItems(state, '2026-11-27')[0].id, '2026-11-27');
+  assert.equal(rollOver(state, '2026-11-28'), false);
+});
+
+test("tomorrow's draft starts with today's unfinished tasks", () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-28', texts('a', 'b'), makeId);
+  completeTask(state, dayItems(state, '2026-11-28')[0].id, '2026-11-28');
+  const draft = planDraft(state, '2026-11-29');
+  assert.deepEqual(draft.open.map((t) => t.text), ['b']);
+  assert.ok(draft.open[0].id);
+});
+
+test('a carried task finished today disappears from tomorrow', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-28', texts('a', 'b'), makeId);
+  const draft = planDraft(state, '2026-11-29');
+  savePlan(state, '2026-11-29', '2026-11-28', draft.open, makeId);
+  // Finish 'a' after tomorrow's list was written.
+  completeTask(state, dayItems(state, '2026-11-28')[0].id, '2026-11-28');
+  assert.deepEqual(dayItems(state, '2026-11-29').map((t) => t.text), ['b']);
+});
+
+test('editing a list keeps finished tasks first and keeps the original planned date', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-27', texts('a', 'b'), makeId);
+  const [a, b] = dayItems(state, '2026-11-28');
+  completeTask(state, a.id, '2026-11-28');
+
+  const draft = planDraft(state, '2026-11-28');
+  assert.deepEqual(draft.done.map((t) => t.id), [a.id]);
+  savePlan(state, '2026-11-28', '2026-11-28', [{ text: 'new' }, ...draft.open], makeId);
+
+  assert.deepEqual(dayItems(state, '2026-11-28').map((t) => t.text), ['a', 'new', 'b']);
+  assert.equal(state.plans['2026-11-28'].plannedOn, '2026-11-27');
+  assert.equal(state.tasks[b.id].text, 'b');
+});
+
+test('streak counts nights in a row, and tonight only once it is planned', () => {
+  const state = emptyState();
+  ['2026-11-20', '2026-11-21', '2026-11-22'].forEach((n) => planNight(state, n));
+  assert.deepEqual(streakInfo(state, '2026-11-23'), { count: 3, freezesLeft: 2, plannedTonight: false });
+  planNight(state, '2026-11-23');
+  assert.deepEqual(streakInfo(state, '2026-11-23'), { count: 4, freezesLeft: 2, plannedTonight: true });
+});
+
+test('a list written the same morning does not count toward the streak', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-28', '2026-11-28', texts('a'), makeId);
+  assert.equal(streakInfo(state, '2026-11-28').count, 0);
+});
+
+test('a missed night uses a freeze instead of resetting the streak', () => {
+  const state = emptyState();
+  ['2026-11-20', '2026-11-21', '2026-11-23'].forEach((n) => planNight(state, n));
+  assert.deepEqual(streakInfo(state, '2026-11-23'), { count: 3, freezesLeft: 1, plannedTonight: true });
+});
+
+test('recent missed nights are covered while freezes last', () => {
+  const state = emptyState();
+  ['2026-11-18', '2026-11-19', '2026-11-20'].forEach((n) => planNight(state, n));
+  // Missed the 21st and 22nd; tonight (23rd) isn't over yet.
+  assert.deepEqual(streakInfo(state, '2026-11-23'), { count: 3, freezesLeft: 0, plannedTonight: false });
+  // Missing the 23rd too breaks it.
+  assert.equal(streakInfo(state, '2026-11-24').count, 0);
+  assert.equal(streakInfo(state, '2026-11-24').freezesLeft, 2);
+});
+
+test('a third miss in one month ends the streak there', () => {
+  const state = emptyState();
+  for (let day = 1; day <= 10; day++) {
+    if ([3, 5, 7].includes(day)) continue;
+    planNight(state, `2026-11-${String(day).padStart(2, '0')}`);
+  }
+  // Counts the 10th, 9th, 8th, 6th and 4th; the 7th and 5th use the two freezes.
+  assert.deepEqual(streakInfo(state, '2026-11-11'), { count: 5, freezesLeft: 0, plannedTonight: false });
+});
+
+test('each month gets its own freezes', () => {
+  const state = emptyState();
+  ['2026-10-28', '2026-10-31', '2026-11-03'].forEach((n) => planNight(state, n));
+  assert.deepEqual(streakInfo(state, '2026-11-03'), { count: 3, freezesLeft: 0, plannedTonight: true });
+});
+
+test('no lists means no streak', () => {
+  assert.deepEqual(streakInfo(emptyState(), '2026-11-28'), { count: 0, freezesLeft: 2, plannedTonight: false });
+});
+
+test('history covers whole weeks from Monday to Sunday', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-25', '2026-11-24', texts('a', 'b'), makeId);
+  completeTask(state, dayItems(state, '2026-11-25')[0].id, '2026-11-25');
+  const days = historyDays(state, '2026-11-28', 3); // the 28th is a Saturday
+  assert.equal(days.length, 21);
+  assert.equal(days[0].date, '2026-11-09'); // Monday
+  assert.equal(days[20].date, '2026-11-29'); // Sunday
+  assert.equal(days[20].future, true);
+  assert.equal(days.find((d) => d.date === '2026-11-25').level, 2);
+});
+
+test('#1 stats skip today until #1 is done', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-26', texts('a', 'b'), makeId);
+  completeTask(state, dayItems(state, '2026-11-27')[0].id, '2026-11-27');
+  savePlan(state, '2026-11-28', '2026-11-27', texts('c'), makeId);
+  assert.deepEqual(topTaskStats(state, '2026-11-28'), { hits: 1, days: 1 });
+  completeTask(state, dayItems(state, '2026-11-28')[0].id, '2026-11-28');
+  assert.deepEqual(topTaskStats(state, '2026-11-28'), { hits: 2, days: 2 });
+  assert.equal(totalDone(state), 2);
+});
+
+test('backups are checked before restoring', () => {
+  assert.equal(isValidState(emptyState()), true);
+  assert.equal(isValidState({ version: 1, tasks: {}, plans: { x: { ids: 'nope' } } }), false);
+  assert.equal(isValidState(null), false);
+  assert.equal(isValidState({ version: 2, tasks: {}, plans: {} }), false);
+});

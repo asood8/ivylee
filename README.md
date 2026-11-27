@@ -2,7 +2,9 @@
 
 A personal productivity app built on the Ivy Lee method: every evening, pick the six most important things to do tomorrow, then work through them one at a time.
 
-> **Status:** early development. The plan and design are below; the app itself isn't built yet.
+**Try it:** [asood8.github.io/ivylee](https://asood8.github.io/ivylee/). On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
+
+> **Status:** early version. Planning, the focus screen, streaks and progress work. Evening reminders are next.
 
 ## The Ivy Lee method
 
@@ -25,18 +27,25 @@ Why it works:
 
 ## What the app does
 
-ivylee is a reminder app that turns the method into a daily habit. It's designed to still be worth opening months from now, not just in the first few weeks.
+ivylee is a web app you add to your phone's home screen, built to turn the method into a daily habit. It's designed to still be worth opening months from now, not just in the first few weeks.
 
-Planned features:
+What works now:
+
+- **Quick planning.** Tonight's list for tomorrow starts with today's unfinished tasks. Add up to six and move them up or down to rank them.
+- **Focus screen.** Your current task is shown big, with its rank. The rest of the list sits underneath.
+- **Satisfying check-offs.** Finishing a task crosses it out and rolls the number to the next one. Finishing #1 gets its own message. Mis-tapped? Undo.
+- **Automatic carry-over.** If you skip a night, yesterday's unfinished tasks become today's list.
+- **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
+- **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.
+- **Stuck task warnings.** A task on its third day gets a nudge to split it up or drop it.
+- **Works offline,** and your lists never leave your device. Export a backup file any time.
+
+The day rolls over at 4am, so planning after midnight still counts as tonight.
+
+Coming next:
 
 - **Evening reminder.** One notification at a time you choose, so planning becomes part of your evening routine.
-- **One-minute planning.** Yesterday's unfinished tasks are already on the list. Add up to six, then drag to rank.
-- **Focus screen.** Until your top task is done, it's the only one you see.
-- **Satisfying check-offs.** Finishing a task feels good, and finishing #1 feels best.
-- **A forgiving streak.** The streak counts the days you planned tomorrow's list, which is always in your control. A few streak freezes per month mean one bad day doesn't wipe out months of progress.
-- **Progress heatmap.** One square per day, like GitHub's contribution graph.
 - **Weekly fresh start.** Weekly scores reset every Monday, so a bad week ends instead of hanging over you.
-- **Stuck task warnings.** A task carried over three or more days prompts you to split it up, make it tomorrow's #1, or delete it.
 - **Milestone unlocks and weekly challenges.** New themes and small challenges keep things from getting stale.
 - **Weekly summary.** For example: "Finished #1 on 6 of 7 days."
 
@@ -49,14 +58,35 @@ Planned features:
 
 ## Roadmap
 
-- [ ] Choose platform and tech stack
-- [ ] Evening reminder and planning screen
-- [ ] Focus screen
-- [ ] Check-off celebration
-- [ ] Planning streak with freezes, and progress heatmap
+- [x] Choose platform: a home-screen web app, hosted on GitHub Pages
+- [x] Planning screen
+- [x] Focus screen
+- [x] Check-off celebration
+- [x] Planning streak with freezes, and progress heatmap
+- [x] Stuck task warnings
+- [ ] Evening reminders (web push, sent from a small Cloudflare Worker)
 - [ ] Weekly reset and summary
-- [ ] Stuck task warnings
 - [ ] Milestone unlocks and weekly challenges
+
+## Running it locally
+
+No build step: it's plain HTML, CSS and JavaScript.
+
+```sh
+python -m http.server 8000   # then open http://localhost:8000
+npm test                     # runs the logic tests (Node 20+)
+```
+
+| Path | What's in it |
+| --- | --- |
+| `index.html`, `css/styles.css` | The page and its styles |
+| `js/logic.js` | The rules: lists, carry-over, streaks, stats. No DOM, so it's easy to test. |
+| `js/store.js` | Saving to the device |
+| `js/app.js` | Screens and interactions |
+| `sw.js`, `manifest.webmanifest` | What makes it installable and work offline |
+| `tests/` | Tests for `logic.js` |
+
+The typeface is [Archivo](https://github.com/Omnibus-Type/Archivo), included under the SIL Open Font License (`fonts/OFL.txt`).
 
 ## Further reading
 

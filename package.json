@@ -1,0 +1,11 @@
+{
+  "name": "ivylee",
+  "private": true,
+  "type": "module",
+  "description": "A personal reminder app built on the Ivy Lee method: six tasks a day, one at a time.",
+  "license": "MIT",
+  "scripts": {
+    "start": "python -m http.server 8000",
+    "test": "node --test"
+  }
+}
