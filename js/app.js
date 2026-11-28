@@ -1,6 +1,7 @@
 // The app's screens and interactions. The rules themselves live in logic.js.
 import * as L from './logic.js';
 import { load, save, requestPersistence, makeId } from './store.js';
+import * as R from './reminders.js';
 
 const app = document.getElementById('app');
 const tabs = document.getElementById('tabs');
@@ -19,6 +20,7 @@ let today = L.logicalToday();
 let view = state.welcomed ? 'today' : 'welcome';
 let planDate = today; // the day the planner is editing
 let entering = false; // animate the current task in on the next render
+let reminderBusy = false; // waiting on the reminder server
 const drafts = {}; // unsaved planner edits, by date
 
 // ---------- Helpers ----------
@@ -387,6 +389,7 @@ function savePlanFromDraft() {
   delete drafts[date];
   persist();
   requestPersistence();
+  R.syncPlanned();
 
   let message;
   if (!state.plans[date]) message = 'List cleared.';
@@ -457,10 +460,7 @@ function progressView() {
         </dl>
       </section>
 
-      <section class="block" aria-labelledby="reminders-title">
-        <h2 class="section-title" id="reminders-title">Reminders</h2>
-        <p class="quiet">Evening reminders to write tomorrow’s list are coming soon.</p>
-      </section>
+      ${remindersBlock()}
 
       <section class="block" aria-labelledby="data-title">
         <h2 class="section-title" id="data-title">Your data</h2>
@@ -477,6 +477,120 @@ function progressView() {
         <p><a href="https://github.com/asood8/ivylee">Source code on GitHub</a></p>
       </section>
     </section>`;
+}
+
+// ---------- Reminders ----------
+
+const formatTime = (time) => {
+  const [hour, minute] = time.split(':').map(Number);
+  return new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(
+    new Date(2000, 0, 1, hour, minute),
+  );
+};
+
+// If tomorrow's list is written, tonight's reminder isn't needed until the day ends at 4am.
+const plannedUntil = () => (L.plannedNight(state, today) ? L.nextDayStart().getTime() : 0);
+
+function remindersBlock() {
+  if (!R.available) return '';
+  let body;
+  if (isIOS && !isStandalone) {
+    body =
+      '<p class="quiet">Reminders work in the home-screen app. In Safari, tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>, and open Ivy Lee from there.</p>';
+  } else if (!R.supported) {
+    body = '<p class="quiet">This browser can’t show notifications, so reminders aren’t available here.</p>';
+  } else if (R.permission() === 'denied') {
+    body = `<p class="quiet">Notifications are turned off for Ivy Lee. ${
+      isIOS
+        ? 'To get reminders, turn them on in Settings, then Notifications, then Ivy Lee.'
+        : 'To get reminders, allow notifications for this site in your browser’s settings.'
+    }</p>`;
+  } else {
+    body = reminderSettings(R.getSettings());
+  }
+  return `
+    <section class="block" aria-labelledby="reminders-title">
+      <h2 class="section-title" id="reminders-title">Reminders</h2>
+      ${body}
+    </section>`;
+}
+
+function reminderSettings(s) {
+  const busy = reminderBusy ? ' disabled' : '';
+  const status = s.on
+    ? `<p>You’ll get a reminder at ${formatTime(s.time)} each evening${
+        s.skipIfPlanned ? ', unless tomorrow’s list is already written' : ''
+      }.</p>`
+    : '<p class="quiet">One notification each evening, so you remember to write tomorrow’s list.</p>';
+  const actions = s.on
+    ? `<div class="button-row">
+        <button class="button" data-action="reminders-test"${busy}>Send a test</button>
+        <button class="button" data-action="reminders-off"${busy}>Turn off</button>
+      </div>`
+    : `<div class="button-row">
+        <button class="button primary" data-action="reminders-on"${busy}>Turn on reminders</button>
+      </div>`;
+  return `
+    ${status}
+    <div class="settings">
+      <div class="setting">
+        <label for="reminder-time">Remind me at</label>
+        <input type="time" id="reminder-time" class="time-input" value="${esc(s.time)}" required${busy}>
+      </div>
+      <label class="setting">
+        <span>Skip nights when tomorrow’s list is already written</span>
+        <input type="checkbox" id="reminder-skip"${s.skipIfPlanned ? ' checked' : ''}${busy}>
+      </label>
+    </div>
+    ${actions}
+    <p class="fine">To send reminders, a small server stores this device’s notification address, your reminder time and time zone${
+      s.skipIfPlanned ? ', and whether tomorrow’s list is written' : ''
+    }. It never sees your tasks.</p>`;
+}
+
+// Runs a reminder change. `action` starts right away, inside the tap, because iPhone only
+// asks for notification permission in direct response to one.
+async function runReminder(action, success) {
+  reminderBusy = true;
+  const pending = action();
+  render();
+  try {
+    await pending;
+    showToast(success());
+  } catch (error) {
+    showToast(reminderProblem(error));
+  } finally {
+    reminderBusy = false;
+    if (view === 'progress') render();
+  }
+}
+
+function reminderProblem(error) {
+  switch (error?.code) {
+    case 'offline':
+      return 'Couldn’t reach the reminder server. Check your connection and try again.';
+    case 'denied':
+      return 'Notifications are blocked, so reminders can’t be turned on.';
+    case 'dismissed':
+      return 'Reminders stay off until you allow notifications.';
+    case 'lost':
+      return 'Reminders were turned off on this device. Turn them on again.';
+    case 'slow-down':
+      return 'Wait half a minute before sending another test.';
+    case 'push-failed':
+      return 'The test didn’t go through. Try again in a minute.';
+    default:
+      console.error(error);
+      return 'Reminders didn’t update. Try again in a minute.';
+  }
+}
+
+function changeReminder(changes, message) {
+  if (!R.getSettings().on) {
+    R.update(changes); // only saved on this device until reminders are on
+    return;
+  }
+  runReminder(() => R.update(changes), () => message);
 }
 
 async function exportBackup() {
@@ -516,6 +630,7 @@ async function restoreBackup(file) {
   persist();
   refreshDay();
   render();
+  R.syncPlanned();
   showToast('Backup restored.');
 }
 
@@ -580,6 +695,41 @@ app.addEventListener('click', (event) => {
     case 'import':
       importInput.click();
       break;
+    case 'reminders-on': {
+      const time = app.querySelector('#reminder-time')?.value || R.getSettings().time;
+      const skip = app.querySelector('#reminder-skip')?.checked ?? true;
+      runReminder(
+        () => R.turnOn(time, skip),
+        () => `Reminders are on for ${formatTime(R.getSettings().time)}.`,
+      );
+      break;
+    }
+    case 'reminders-test':
+      runReminder(() => R.sendTest(), () => 'Test sent. It should arrive in a few seconds.');
+      break;
+    case 'reminders-off':
+      runReminder(() => R.turnOff(), () => 'Reminders are off.');
+      break;
+  }
+});
+
+let timeChange;
+app.addEventListener('change', (event) => {
+  const { id, value, checked } = event.target;
+  if (id === 'reminder-time') {
+    // Wait for the picker to settle, so one change doesn't become several server calls.
+    clearTimeout(timeChange);
+    if (!value) return;
+    timeChange = setTimeout(() => {
+      if (value !== R.getSettings().time) {
+        changeReminder({ time: value }, `Reminder time changed to ${formatTime(value)}.`);
+      }
+    }, 600);
+  } else if (id === 'reminder-skip') {
+    changeReminder(
+      { skipIfPlanned: checked },
+      checked ? 'Nights you’ve already planned will be skipped.' : 'You’ll get a reminder every night.',
+    );
   }
 });
 
@@ -635,15 +785,40 @@ function checkClock({ returning = false } = {}) {
   const eveningChanged = isEvening() !== wasEvening;
   wasEvening = isEvening();
   if (today !== before || (view !== 'plan' && (returning || eveningChanged))) render();
+  if (today !== before || returning) R.syncPlanned();
 }
 document.addEventListener('visibilitychange', () => checkClock({ returning: true }));
 setInterval(checkClock, 60_000);
 
 // ---------- Start ----------
 
+R.init({ until: plannedUntil });
 refreshDay();
+
+// Tapping a reminder opens the app at ?view=plan.
+const opened = new URLSearchParams(location.search).get('view');
+if (opened) history.replaceState(null, '', location.pathname);
+if (opened === 'plan' && state.welcomed) {
+  view = 'plan';
+  planDate = tomorrow();
+}
 render();
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // A reminder tapped while the app is already open.
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data?.type !== 'open' || event.data.view !== 'plan' || !state.welcomed) return;
+    refreshDay();
+    if (view !== 'plan' || planDate !== tomorrow()) go('plan', { date: tomorrow() });
+  });
+}
+
+if (R.available && R.supported) {
+  R.check()
+    .then((turnedOff) => {
+      if (turnedOff && view === 'progress') render();
+      return R.syncPlanned();
+    })
+    .catch(() => {});
 }

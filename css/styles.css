@@ -664,6 +664,61 @@ a {
   text-align: right;
 }
 
+/* Settings rows, ruled like the totals above them. */
+.settings {
+  margin: 4px 0 20px;
+  border-top: 1px solid var(--rule);
+}
+
+.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+label.setting {
+  cursor: pointer;
+}
+
+.time-input {
+  flex: none;
+  min-width: 112px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1.5px solid var(--rule);
+  border-radius: 8px;
+  background: transparent;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.time-input::-webkit-date-and-time-value {
+  text-align: right;
+}
+
+.setting input[type='checkbox'] {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--red);
+}
+
+.setting :disabled {
+  opacity: 0.5;
+}
+
+.block .fine {
+  margin: 16px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
 /* ---------- Tabs and toast ---------- */
 
 .tabs {

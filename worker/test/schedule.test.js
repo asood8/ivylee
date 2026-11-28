@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { isValidTime, isValidTimeZone, nextReminder } from '../src/schedule.js';
+
+const at = (iso) => Date.parse(iso);
+const iso = (ms) => new Date(ms).toISOString();
+
+test('the next reminder is later today when the time hasn’t passed', () => {
+  // 8pm in New York (EST), reminder at 9pm.
+  assert.equal(iso(nextReminder('21:00', 'America/New_York', at('2026-11-27T20:00:00-05:00'))), '2026-11-28T02:00:00.000Z');
+});
+
+test('the next reminder is tomorrow once today’s has passed', () => {
+  assert.equal(iso(nextReminder('21:00', 'America/New_York', at('2026-11-27T21:00:00-05:00'))), '2026-11-29T02:00:00.000Z');
+  assert.equal(iso(nextReminder('21:00', 'America/New_York', at('2026-11-27T23:30:00-05:00'))), '2026-11-29T02:00:00.000Z');
+});
+
+test('daylight saving changes keep the reminder at the same clock time', () => {
+  // Clocks spring forward on March 14, 2027 in the US: 9pm becomes UTC-4.
+  assert.equal(iso(nextReminder('21:00', 'America/New_York', at('2027-03-13T22:00:00-05:00'))), '2027-03-15T01:00:00.000Z');
+  // Clocks fall back on November 1, 2026: 9pm becomes UTC-5.
+  assert.equal(iso(nextReminder('21:00', 'America/New_York', at('2026-10-31T22:00:00-04:00'))), '2026-11-02T02:00:00.000Z');
+});
+
+test('works across month and year ends', () => {
+  assert.equal(iso(nextReminder('21:30', 'America/Los_Angeles', at('2027-01-31T22:00:00-08:00'))), '2027-02-02T05:30:00.000Z');
+  assert.equal(iso(nextReminder('20:00', 'Europe/London', at('2026-12-31T21:00:00Z'))), '2027-01-01T20:00:00.000Z');
+});
+
+test('works for time zones ahead of UTC and with half hours', () => {
+  assert.equal(iso(nextReminder('21:00', 'Asia/Kolkata', at('2026-11-27T12:00:00Z'))), '2026-11-27T15:30:00.000Z');
+  // 11pm Nov 27 in Auckland is already past 9pm, so the next is Nov 28.
+  assert.equal(iso(nextReminder('21:00', 'Pacific/Auckland', at('2026-11-27T10:00:00Z'))), '2026-11-28T08:00:00.000Z');
+});
+
+test('a reminder after midnight', () => {
+  assert.equal(iso(nextReminder('00:15', 'America/Chicago', at('2026-11-27T22:00:00-06:00'))), '2026-11-28T06:15:00.000Z');
+});
+
+test('checks times and time zones', () => {
+  assert.ok(isValidTime('21:00'));
+  assert.ok(isValidTime('00:05'));
+  assert.ok(!isValidTime('24:00'));
+  assert.ok(!isValidTime('9:00'));
+  assert.ok(!isValidTime(2100));
+  assert.ok(isValidTimeZone('America/New_York'));
+  assert.ok(isValidTimeZone('UTC'));
+  assert.ok(!isValidTimeZone('Not/AZone'));
+  assert.ok(!isValidTimeZone(''));
+  assert.ok(!isValidTimeZone(undefined));
+});

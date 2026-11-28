@@ -4,7 +4,7 @@ A personal productivity app built on the Ivy Lee method: every evening, pick the
 
 **Try it:** [asood8.github.io/ivylee](https://asood8.github.io/ivylee/). On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
 
-> **Status:** early version. Planning, the focus screen, streaks and progress work. Evening reminders are next.
+> **Status:** early version. Planning, the focus screen, streaks, progress and evening reminders work.
 
 ## The Ivy Lee method
 
@@ -38,13 +38,15 @@ What works now:
 - **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
 - **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.
 - **Stuck task warnings.** A task on its third day gets a nudge to split it up or drop it.
+- **Evening reminder.** One notification at a time you choose, so planning becomes part of your evening routine. Tapping it opens tomorrow's list. It can skip nights you've already planned.
 - **Works offline,** and your lists never leave your device. Export a backup file any time.
 
 The day rolls over at 4am, so planning after midnight still counts as tonight.
 
+Reminders on iPhone need iOS 16.4 or later, and only work from the home-screen app. They're sent by a [small server](worker/) that stores only where and when to send them, never your tasks.
+
 Coming next:
 
-- **Evening reminder.** One notification at a time you choose, so planning becomes part of your evening routine.
 - **Weekly fresh start.** Weekly scores reset every Monday, so a bad week ends instead of hanging over you.
 - **Milestone unlocks and weekly challenges.** New themes and small challenges keep things from getting stale.
 - **Weekly summary.** For example: "Finished #1 on 6 of 7 days."
@@ -64,7 +66,7 @@ Coming next:
 - [x] Check-off celebration
 - [x] Planning streak with freezes, and progress heatmap
 - [x] Stuck task warnings
-- [ ] Evening reminders (web push, sent from a small Cloudflare Worker)
+- [x] Evening reminders (web push, sent from a small Cloudflare Worker)
 - [ ] Weekly reset and summary
 - [ ] Milestone unlocks and weekly challenges
 
@@ -74,8 +76,10 @@ No build step: it's plain HTML, CSS and JavaScript.
 
 ```sh
 python -m http.server 8000   # then open http://localhost:8000
-npm test                     # runs the logic tests (Node 20+)
+npm test                     # runs all the tests (Node 20+)
 ```
+
+To try reminders locally, also run the reminder server. [`worker/README.md`](worker/README.md) explains how.
 
 | Path | What's in it |
 | --- | --- |
@@ -83,8 +87,10 @@ npm test                     # runs the logic tests (Node 20+)
 | `js/logic.js` | The rules: lists, carry-over, streaks, stats. No DOM, so it's easy to test. |
 | `js/store.js` | Saving to the device |
 | `js/app.js` | Screens and interactions |
-| `sw.js`, `manifest.webmanifest` | What makes it installable and work offline |
-| `tests/` | Tests for `logic.js` |
+| `js/reminders.js`, `js/config.js` | Turning reminders on and off, and where the reminder server is |
+| `sw.js`, `manifest.webmanifest` | What makes it installable, work offline and show reminders |
+| `worker/` | The reminder server, a Cloudflare Worker |
+| `tests/` | Tests for `logic.js` (the server's tests are in `worker/test/`) |
 
 The typeface is [Archivo](https://github.com/Omnibus-Type/Archivo), included under the SIL Open Font License (`fonts/OFL.txt`).
 

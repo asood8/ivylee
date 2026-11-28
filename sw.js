@@ -1,12 +1,14 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
-const CACHE = 'ivylee-v1';
+const CACHE = 'ivylee-v2';
 const APP_FILES = [
   './',
   './index.html',
   './css/styles.css',
   './js/app.js',
+  './js/config.js',
   './js/logic.js',
+  './js/reminders.js',
   './js/store.js',
   './manifest.webmanifest',
   './fonts/archivo-latin.woff2',
@@ -49,6 +51,42 @@ async function networkFirst(request) {
     return cached || Response.error();
   }
 }
+
+// ---------- Reminders ----------
+
+self.addEventListener('push', (event) => {
+  let message = {};
+  try {
+    message = event.data?.json() ?? {};
+  } catch {
+    // Not JSON; show the default reminder.
+  }
+  event.waitUntil(
+    self.registration.showNotification(message.title || 'Plan tomorrow', {
+      body: message.body || 'Write down the six most important things to do tomorrow, in order.',
+      icon: './icons/icon-192.png',
+      tag: 'ivylee-reminder',
+      data: { view: message.view === 'today' ? 'today' : 'plan' },
+    }),
+  );
+});
+
+// Opens the planner for tomorrow, reusing the app if it's already open.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const view = event.notification.data?.view ?? 'plan';
+  event.waitUntil(
+    (async () => {
+      const [open] = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      if (open) {
+        await open.focus().catch(() => {});
+        open.postMessage({ type: 'open', view });
+        return;
+      }
+      await self.clients.openWindow(new URL(`./?view=${view}`, self.registration.scope).href);
+    })(),
+  );
+});
 
 function withTimeout(promise, ms) {
   return new Promise((resolve, reject) => {

@@ -12,6 +12,11 @@ desktop.ini
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
+
+# Wrangler's local state (local database, logs)
+.wrangler/
 
 # Dependencies and build output
 node_modules/

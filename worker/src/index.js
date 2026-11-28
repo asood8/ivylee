@@ -1,0 +1,295 @@
+// The Ivy Lee reminder server. It stores where and when to send each evening reminder, and a
+// cron trigger sends the ones that are due. It never sees anyone's tasks: only a push address,
+// a time, a time zone and, when someone has already planned tonight, how long to stay quiet.
+
+import { isValidTime, isValidTimeZone, nextReminder } from './schedule.js';
+import { b64urlDecode, importVapidKey, sendPush } from './webpush.js';
+
+// The push services browsers use. Subscriptions pointing anywhere else are refused.
+const PUSH_HOSTS = [
+  /^web\.push\.apple\.com$/,
+  /^fcm\.googleapis\.com$/,
+  /^updates\.push\.services\.mozilla\.com$/,
+  /\.notify\.windows\.com$/,
+];
+const MAX_SUBSCRIPTIONS = 5000;
+const MAX_BODY_BYTES = 4096;
+const SENDS_PER_RUN = 20; // the free plan allows 50 outgoing requests per run
+const TOO_LATE_MS = 2 * 60 * 60 * 1000; // a reminder this overdue is skipped, not sent late
+const MAX_SKIP_MS = 2 * 24 * 60 * 60 * 1000;
+const MAX_FAILURES = 3;
+const TEST_COOLDOWN_MS = 30 * 1000;
+
+const REMINDER = {
+  title: 'Plan tomorrow',
+  body: 'Write down the six most important things to do tomorrow, in order.',
+  view: 'plan',
+};
+const TEST = {
+  title: 'Test reminder',
+  body: 'Reminders are working. You’ll get one each evening at the time you chose.',
+  view: 'plan',
+};
+
+class HttpError extends Error {
+  constructor(status, code) {
+    super(code);
+    this.status = status;
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const cors = corsHeaders(request, env);
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+
+    let response;
+    try {
+      response = await handle(request, env, cors);
+    } catch (error) {
+      if (error instanceof HttpError) {
+        response = json({ error: error.message }, error.status);
+      } else {
+        console.error('Request failed:', error);
+        response = json({ error: 'server-error' }, 500);
+      }
+    }
+    for (const [name, value] of Object.entries(cors)) response.headers.set(name, value);
+    response.headers.set('Vary', 'Origin');
+    return response;
+  },
+
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(sendDue(env, Date.now()));
+  },
+};
+
+async function handle(request, env, cors) {
+  const { pathname } = new URL(request.url);
+  if (request.method === 'GET') {
+    if (pathname === '/') return new Response('Ivy Lee reminder server. See github.com/asood8/ivylee\n');
+    if (pathname === '/config') return json({ publicKey: (await vapidKey(env)).publicKey });
+    throw new HttpError(404, 'not-found');
+  }
+  if (request.method !== 'POST') throw new HttpError(405, 'method-not-allowed');
+  if (!cors['Access-Control-Allow-Origin']) throw new HttpError(403, 'origin-not-allowed');
+
+  const body = await readJson(request);
+  const now = Date.now();
+  switch (pathname) {
+    case '/subscribe':
+      return subscribe(env, body, now);
+    case '/planned':
+      return planned(env, body, now);
+    case '/unsubscribe':
+      return unsubscribe(env, body);
+    case '/test':
+      return test(env, body, now);
+    default:
+      throw new HttpError(404, 'not-found');
+  }
+}
+
+// ---------- Routes ----------
+
+// Saves a subscription, or updates its time and time zone. Safe to call again.
+async function subscribe(env, body, now) {
+  const subscription = body.subscription ?? {};
+  const endpoint = checkEndpoint(subscription.endpoint, env);
+  const p256dh = checkKey(subscription.keys?.p256dh, 65);
+  const auth = checkKey(subscription.keys?.auth, 16);
+  if (!isValidTime(body.time)) throw new HttpError(400, 'bad-time');
+  if (!isValidTimeZone(body.timeZone)) throw new HttpError(400, 'bad-time-zone');
+  const skipUntil = checkSkip(body.skipUntil, now);
+  const id = await idFor(endpoint);
+
+  const known = await env.DB.prepare('SELECT 1 FROM subscriptions WHERE id = ?').bind(id).first();
+  if (!known) {
+    const { count } = await env.DB.prepare('SELECT COUNT(*) AS count FROM subscriptions').first();
+    if (count >= MAX_SUBSCRIPTIONS) throw new HttpError(503, 'full');
+  }
+
+  const nextAt = nextReminder(body.time, body.timeZone, now);
+  await env.DB.prepare(
+    `INSERT INTO subscriptions (id, endpoint, p256dh, auth, time, time_zone, next_at, skip_until, created_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+     ON CONFLICT (id) DO UPDATE SET
+       p256dh = excluded.p256dh, auth = excluded.auth, time = excluded.time,
+       time_zone = excluded.time_zone, next_at = excluded.next_at,
+       skip_until = excluded.skip_until, failures = 0`,
+  )
+    .bind(id, endpoint, p256dh, auth, body.time, body.timeZone, nextAt, skipUntil, now)
+    .run();
+  return json({ ok: true, nextAt });
+}
+
+// Tomorrow's list was written (or cleared): stay quiet until `skipUntil`, or 0 to stop skipping.
+async function planned(env, body, now) {
+  const id = await idFor(checkEndpoint(body.endpoint, env));
+  const skipUntil = checkSkip(body.skipUntil, now);
+  const { meta } = await env.DB.prepare('UPDATE subscriptions SET skip_until = ? WHERE id = ?')
+    .bind(skipUntil, id)
+    .run();
+  if (!meta.changes) throw new HttpError(404, 'not-subscribed');
+  return json({ ok: true });
+}
+
+async function unsubscribe(env, body) {
+  const id = await idFor(checkEndpoint(body.endpoint, env));
+  await env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id).run();
+  return json({ ok: true });
+}
+
+async function test(env, body, now) {
+  const id = await idFor(checkEndpoint(body.endpoint, env));
+  const row = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'not-subscribed');
+  if (now - row.last_test < TEST_COOLDOWN_MS) throw new HttpError(429, 'slow-down');
+  await env.DB.prepare('UPDATE subscriptions SET last_test = ? WHERE id = ?').bind(now, id).run();
+
+  const result = await deliver(row, TEST, env);
+  if (result === 'gone') {
+    await env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id).run();
+    throw new HttpError(404, 'not-subscribed');
+  }
+  if (result !== 'sent') throw new HttpError(502, 'push-failed');
+  return json({ ok: true });
+}
+
+// ---------- Sending ----------
+
+// Runs every few minutes: sends the reminders that are due and schedules each one's next.
+export async function sendDue(env, now) {
+  if (!env.VAPID_PRIVATE_KEY) {
+    console.error('VAPID_PRIVATE_KEY is not set, so no reminders can be sent.');
+    return;
+  }
+  const { results } = await env.DB.prepare(
+    'SELECT * FROM subscriptions WHERE next_at <= ? ORDER BY next_at LIMIT ?',
+  )
+    .bind(now, SENDS_PER_RUN)
+    .all();
+  if (!results.length) return;
+
+  const outcomes = await Promise.all(
+    results.map(async (row) => {
+      let nextAt;
+      try {
+        nextAt = nextReminder(row.time, row.time_zone, now);
+      } catch {
+        return { row, result: 'gone' };
+      }
+      const skip = row.skip_until > now || now - row.next_at > TOO_LATE_MS;
+      return { row, nextAt, result: skip ? 'skipped' : await deliver(row, REMINDER, env) };
+    }),
+  );
+
+  const counts = {};
+  const statements = outcomes.map(({ row, nextAt, result }) => {
+    counts[result] = (counts[result] ?? 0) + 1;
+    const failures = result === 'failed' ? row.failures + 1 : result === 'sent' ? 0 : row.failures;
+    if (result === 'gone' || failures >= MAX_FAILURES) {
+      return env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(row.id);
+    }
+    return env.DB.prepare('UPDATE subscriptions SET next_at = ?, failures = ? WHERE id = ?').bind(
+      nextAt,
+      failures,
+      row.id,
+    );
+  });
+  await env.DB.batch(statements);
+  console.log('Reminders:', JSON.stringify(counts));
+}
+
+// 'sent', 'gone' (the device unsubscribed), 'failed' (refused) or 'error' (try again next time).
+async function deliver(row, message, env) {
+  const host = new URL(row.endpoint).hostname;
+  let response;
+  try {
+    response = await sendPush(row, JSON.stringify(message), await vapidKey(env), env.VAPID_SUBJECT);
+  } catch (error) {
+    console.error(`Push to ${host} failed:`, error);
+    return 'error';
+  }
+  if (response.ok) return 'sent';
+  const detail = await response.text().catch(() => '');
+  console.warn(`Push to ${host} refused: ${response.status} ${detail.slice(0, 200)}`);
+  if (response.status === 404 || response.status === 410) return 'gone';
+  if (response.status === 429 || response.status >= 500) return 'error';
+  return 'failed';
+}
+
+let vapidCache = null;
+async function vapidKey(env) {
+  if (!env.VAPID_PRIVATE_KEY) throw new HttpError(503, 'not-configured');
+  if (vapidCache?.source !== env.VAPID_PRIVATE_KEY) {
+    vapidCache = { source: env.VAPID_PRIVATE_KEY, key: await importVapidKey(env.VAPID_PRIVATE_KEY) };
+  }
+  return vapidCache.key;
+}
+
+// ---------- Checks and helpers ----------
+
+function corsHeaders(request, env) {
+  const origin = request.headers.get('Origin');
+  const allowed = (env.ALLOWED_ORIGINS ?? '').split(',').map((o) => o.trim());
+  if (!origin || !allowed.includes(origin)) return {};
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+async function readJson(request) {
+  const text = await request.text();
+  if (text.length > MAX_BODY_BYTES) throw new HttpError(413, 'too-large');
+  try {
+    const data = JSON.parse(text);
+    if (data && typeof data === 'object') return data;
+  } catch {
+    // handled below
+  }
+  throw new HttpError(400, 'bad-json');
+}
+
+function checkEndpoint(endpoint, env) {
+  let url = null;
+  try {
+    if (typeof endpoint === 'string' && endpoint.length <= 1024) url = new URL(endpoint);
+  } catch {
+    // handled below
+  }
+  // EXTRA_PUSH_ORIGINS is only for local testing against a fake push service.
+  const extra = (env.EXTRA_PUSH_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
+  const known = url?.protocol === 'https:' && PUSH_HOSTS.some((host) => host.test(url.hostname));
+  if (!url || !(known || extra.includes(url.origin))) throw new HttpError(400, 'bad-endpoint');
+  return endpoint;
+}
+
+function checkKey(value, length) {
+  try {
+    if (typeof value === 'string' && value.length < 200 && b64urlDecode(value).length === length) return value;
+  } catch {
+    // handled below
+  }
+  throw new HttpError(400, 'bad-keys');
+}
+
+function checkSkip(value, now) {
+  if (value === undefined || value === null) return 0;
+  if (!Number.isSafeInteger(value) || value < 0 || value > now + MAX_SKIP_MS) {
+    throw new HttpError(400, 'bad-skip');
+  }
+  return value;
+}
+
+async function idFor(endpoint) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+}

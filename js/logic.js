@@ -41,6 +41,13 @@ export function logicalToday(now = new Date()) {
   return dateKey(date);
 }
 
+// When the app's current day ends: the next 4am.
+export function nextDayStart(now = new Date()) {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), DAY_START_HOUR);
+  if (next <= now) next.setDate(next.getDate() + 1);
+  return next;
+}
+
 // ---------- Lists ----------
 
 // The tasks on a day's list. Tasks finished on an earlier day are hidden, which happens

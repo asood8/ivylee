@@ -1,0 +1,32 @@
+// Settings for the reminder server, a Cloudflare Worker. Setup steps are in worker/README.md.
+{
+  "name": "ivylee-reminders",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "preview_urls": false,
+
+  // Check for due reminders every 5 minutes.
+  "triggers": { "crons": ["*/5 * * * *"] },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "ivylee-reminders",
+      "database_id": "2565d82e-a679-4809-ba08-4f103a434ae2",
+      "migrations_dir": "migrations"
+    }
+  ],
+
+  "vars": {
+    // Sites allowed to call this server. Add yours if you host a copy of the app.
+    "ALLOWED_ORIGINS": "https://asood8.github.io",
+    // Contact for push services, sent with every message.
+    "VAPID_SUBJECT": "https://github.com/asood8/ivylee"
+  },
+
+  // The VAPID private key is a secret, never stored here:
+  //   node scripts/make-vapid-key.mjs | npx wrangler secret put VAPID_PRIVATE_KEY
+
+  "observability": { "enabled": true }
+}

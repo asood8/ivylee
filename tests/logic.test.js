@@ -4,6 +4,7 @@ import {
   MAX_TASKS,
   emptyState,
   logicalToday,
+  nextDayStart,
   addDays,
   dayItems,
   currentTask,
@@ -33,6 +34,13 @@ test('the day starts at 4am', () => {
   assert.equal(logicalToday(new Date(2026, 10, 28, 3, 59)), '2026-11-27');
   assert.equal(logicalToday(new Date(2026, 10, 28, 4, 0)), '2026-11-28');
   assert.equal(logicalToday(new Date(2026, 0, 1, 1, 0)), '2025-12-31');
+});
+
+test('the current day ends at the next 4am', () => {
+  assert.deepEqual(nextDayStart(new Date(2026, 10, 27, 21, 0)), new Date(2026, 10, 28, 4, 0));
+  assert.deepEqual(nextDayStart(new Date(2026, 10, 28, 1, 30)), new Date(2026, 10, 28, 4, 0));
+  assert.deepEqual(nextDayStart(new Date(2026, 10, 28, 4, 0)), new Date(2026, 10, 29, 4, 0));
+  assert.deepEqual(nextDayStart(new Date(2026, 11, 31, 22, 0)), new Date(2027, 0, 1, 4, 0));
 });
 
 test('addDays crosses months, years and daylight saving', () => {
