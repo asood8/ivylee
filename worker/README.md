@@ -7,8 +7,8 @@ A small [Cloudflare Worker](https://developers.cloudflare.com/workers/) that sen
 One row per device with reminders turned on:
 
 - the device's push address and encryption keys
-- the reminder time and time zone
-- if skipping is on, how long to stay quiet because tomorrow's list is already written
+- the reminder time, time zone, how often it repeats, and when the person's day ends
+- how long to stay quiet because tomorrow's list is already written
 
 No tasks, names or email addresses.
 
@@ -16,14 +16,15 @@ No tasks, names or email addresses.
 
 1. The app subscribes through the browser's Push API and sends the subscription, time and time zone to `POST /subscribe`.
 2. Every 5 minutes a cron trigger finds the reminders that are due.
-3. Each message is encrypted for its device ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)) and signed with this server's VAPID key ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). This uses only Web Crypto, with no dependencies.
-4. When a push service reports a device as gone (404 or 410), the device is removed. It's also removed after three refused sends in a row.
-5. A reminder more than two hours late, for example after an outage, is skipped rather than sent at the wrong time.
+3. After the first reminder of the night, repeats (every 15, 30 or 60 minutes) follow until the app reports that tomorrow's list is written, or until the person's day ends (at most 6 hours). The one before the day ends is labeled the last.
+4. Each message is encrypted for its device ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)) and signed with this server's VAPID key ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). This uses only Web Crypto, with no dependencies.
+5. When a push service reports a device as gone (404 or 410), the device is removed. It's also removed after three refused sends in a row.
+6. A reminder more than two hours late, for example after an outage, is skipped rather than sent at the wrong time.
 
 | Route | What it does |
 | --- | --- |
 | `GET /config` | The public key the app subscribes with |
-| `POST /subscribe` | Saves or updates a device: `{ subscription, time, timeZone, skipUntil }` |
+| `POST /subscribe` | Saves or updates a device: `{ subscription, time, timeZone, repeatMinutes, dayEnd, skipUntil }` |
 | `POST /planned` | `{ endpoint, skipUntil }`: no reminders until then; `0` stops skipping |
 | `POST /unsubscribe` | `{ endpoint }` |
 | `POST /test` | `{ endpoint }`: sends a test reminder now, at most once every 30 seconds |
@@ -39,7 +40,7 @@ Two checks apply to every `POST`:
 | --- | --- |
 | `src/index.js` | Routes, the cron job and input checks |
 | `src/webpush.js` | Message encryption and VAPID signing |
-| `src/schedule.js` | Finds the next reminder time in a time zone, including across daylight saving changes |
+| `src/schedule.js` | When each reminder is due: the next one in a time zone (across daylight saving changes), and tonight's repeats |
 | `migrations/` | The database table |
 | `scripts/make-vapid-key.mjs` | Makes the signing key |
 | `test/` | Tests, including the RFC 8291 worked example. Run `npm test` from the repo root. |

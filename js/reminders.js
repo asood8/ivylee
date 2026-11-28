@@ -4,7 +4,8 @@
 import { REMINDER_SERVER } from './config.js';
 
 const KEY = 'ivylee:reminders';
-const DEFAULTS = { on: false, time: '21:00', skipIfPlanned: true, endpoint: null, sentSkipUntil: 0 };
+export const REPEAT_CHOICES = [15, 30, 60, 0]; // minutes; 0 means just once
+const DEFAULTS = { on: false, time: '21:00', repeat: 30, endpoint: null, sentSkipUntil: 0, sentConfig: null };
 
 export const available = !!REMINDER_SERVER;
 export const supported =
@@ -12,6 +13,7 @@ export const supported =
 
 let settings = read();
 let plannedUntil = () => 0;
+let dayEnd = () => 4;
 
 export class ReminderError extends Error {
   constructor(code) {
@@ -20,20 +22,26 @@ export class ReminderError extends Error {
   }
 }
 
-// `until()` returns when tonight's planning window ends if tomorrow's list is written, else 0.
-export function init({ until }) {
+// `until()` returns when tonight ends if tomorrow's list is written, else 0.
+// `dayEndHour()` returns the hour the person's day ends, which is when repeats stop.
+export function init({ until, dayEndHour }) {
   plannedUntil = until;
+  dayEnd = dayEndHour;
 }
 
 export const getSettings = () => ({ ...settings });
 export const permission = () => (supported ? Notification.permission : 'unsupported');
 
 function read() {
+  let saved = {};
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+    saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
   } catch {
-    return { ...DEFAULTS };
+    // Start over with the defaults.
   }
+  const merged = { ...DEFAULTS, ...saved };
+  if (!REPEAT_CHOICES.includes(merged.repeat)) merged.repeat = DEFAULTS.repeat;
+  return merged;
 }
 
 function write() {
@@ -44,8 +52,9 @@ function write() {
   }
 }
 
-const skipUntil = () => (settings.skipIfPlanned ? plannedUntil() : 0);
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+// Everything the server schedules by. When any of it changes, the server needs an update.
+const configKey = () => JSON.stringify([settings.time, settings.repeat, dayEnd(), timeZone()]);
 
 async function call(path, body) {
   let response;
@@ -84,27 +93,33 @@ async function currentSubscription() {
   return registration.pushManager.getSubscription();
 }
 
-async function register(subscription, skip) {
+async function register(subscription) {
+  const skip = plannedUntil();
+  const config = configKey();
   await call('/subscribe', {
     subscription: subscription.toJSON(),
     time: settings.time,
     timeZone: timeZone(),
+    repeatMinutes: settings.repeat,
+    dayEnd: dayEnd(),
     skipUntil: skip,
   });
   settings.endpoint = subscription.endpoint;
   settings.sentSkipUntil = skip;
+  settings.sentConfig = config;
 }
 
 function markOff() {
   settings.on = false;
   settings.endpoint = null;
   settings.sentSkipUntil = 0;
+  settings.sentConfig = null;
   write();
 }
 
 // Call this straight from a tap, with no waiting before it: iPhone only asks for
 // permission in direct response to a tap.
-export async function turnOn(time, skipIfPlanned) {
+export async function turnOn(time, repeat) {
   const answer = await Notification.requestPermission();
   if (answer !== 'granted') throw new ReminderError(answer === 'denied' ? 'denied' : 'dismissed');
 
@@ -121,13 +136,13 @@ export async function turnOn(time, skipIfPlanned) {
   });
 
   settings.time = time;
-  settings.skipIfPlanned = skipIfPlanned;
-  await register(subscription, skipUntil());
+  settings.repeat = repeat;
+  await register(subscription);
   settings.on = true;
   write();
 }
 
-// Changes the time or the skip setting. With reminders off, it's only saved here.
+// Changes the time or how often it repeats. With reminders off, it's only saved here.
 export async function update(changes) {
   const before = { ...settings };
   Object.assign(settings, changes);
@@ -141,7 +156,7 @@ export async function update(changes) {
       markOff();
       throw new ReminderError('lost');
     }
-    await register(subscription, skipUntil());
+    await register(subscription);
     write();
   } catch (error) {
     if (error.code !== 'lost') settings = before;
@@ -170,17 +185,17 @@ export async function sendTest() {
   } catch (error) {
     if (error.code !== 'not-subscribed') throw error;
     // The server dropped this device (for example after failed sends). Sign it up again.
-    await register(subscription, skipUntil());
+    await register(subscription);
     write();
     await call('/test', { endpoint: subscription.endpoint });
   }
 }
 
-// Tells the server whether tomorrow's list is written, so it can skip tonight's reminder.
+// Tells the server whether tomorrow's list is written, so tonight's reminders stop.
 // Only sends something when the answer changed. Failures are retried next time.
 export async function syncPlanned() {
   if (!settings.on) return;
-  const want = skipUntil();
+  const want = plannedUntil();
   const sent = settings.sentSkipUntil > Date.now() ? settings.sentSkipUntil : 0;
   if (want === sent) return;
   try {
@@ -191,12 +206,13 @@ export async function syncPlanned() {
     if (error.code !== 'not-subscribed') return;
     const subscription = await currentSubscription();
     if (!subscription) return markOff();
-    await register(subscription, want).then(write, () => {});
+    await register(subscription).then(write, () => {});
   }
 }
 
 // Reminders can stop outside the app: notifications turned off in Settings, or the push
-// service replacing the subscription. Returns true if reminders were found to be off.
+// service replacing the subscription. Also brings the server up to date after a change of
+// time zone or day end. Returns true if reminders were found to be off.
 export async function check() {
   if (!settings.on || !supported) return false;
   const subscription = await currentSubscription();
@@ -204,8 +220,19 @@ export async function check() {
     markOff();
     return true;
   }
-  if (subscription.endpoint !== settings.endpoint) {
-    await register(subscription, skipUntil()).then(write, () => {});
+  if (subscription.endpoint !== settings.endpoint || settings.sentConfig !== configKey()) {
+    await register(subscription).then(write, () => {});
   }
   return false;
+}
+
+// Clears reminders still showing on the lock screen, once the app is open.
+export async function clearShown() {
+  if (!supported) return;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    for (const notification of await registration.getNotifications()) notification.close();
+  } catch {
+    // Not supported here; they clear when tapped.
+  }
 }

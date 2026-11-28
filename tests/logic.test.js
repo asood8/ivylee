@@ -5,6 +5,7 @@ import {
   emptyState,
   logicalToday,
   nextDayStart,
+  dayStartHour,
   addDays,
   dayItems,
   currentTask,
@@ -41,6 +42,37 @@ test('the current day ends at the next 4am', () => {
   assert.deepEqual(nextDayStart(new Date(2026, 10, 28, 1, 30)), new Date(2026, 10, 28, 4, 0));
   assert.deepEqual(nextDayStart(new Date(2026, 10, 28, 4, 0)), new Date(2026, 10, 29, 4, 0));
   assert.deepEqual(nextDayStart(new Date(2026, 11, 31, 22, 0)), new Date(2027, 0, 1, 4, 0));
+});
+
+test('moving the day end later undoes a carry-over for a day that hasn’t started', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-26', texts('a', 'b'), makeId);
+  // With the day ending at midnight, 1am Saturday is Saturday: Friday's list carries over.
+  assert.equal(rollOver(state, '2026-11-28'), true);
+  assert.ok(state.plans['2026-11-28'].auto);
+  // Moved back to 4am, it's Friday again, and the carried list for Saturday goes away.
+  assert.equal(rollOver(state, '2026-11-27'), true);
+  assert.equal(state.plans['2026-11-28'], undefined);
+  assert.equal(dayItems(state, '2026-11-27').length, 2, 'Friday’s own list is untouched');
+  // A list written by hand for Saturday stays.
+  savePlan(state, '2026-11-28', '2026-11-27', texts('c'), makeId);
+  assert.equal(rollOver(state, '2026-11-27'), false);
+  assert.ok(state.plans['2026-11-28']);
+});
+
+test('the day can be set to end anywhere from midnight to 6am', () => {
+  const oneAm = new Date(2026, 10, 28, 1, 0);
+  assert.equal(logicalToday(oneAm, 0), '2026-11-28');
+  assert.equal(logicalToday(oneAm, 6), '2026-11-27');
+  assert.equal(logicalToday(new Date(2026, 10, 28, 5, 59), 6), '2026-11-27');
+  assert.deepEqual(nextDayStart(new Date(2026, 10, 27, 23, 0), 0), new Date(2026, 10, 28, 0, 0));
+  assert.deepEqual(nextDayStart(oneAm, 6), new Date(2026, 10, 28, 6, 0));
+
+  assert.equal(dayStartHour({}), 4);
+  assert.equal(dayStartHour({ dayStartHour: 0 }), 0);
+  assert.equal(dayStartHour({ dayStartHour: 6 }), 6);
+  assert.equal(dayStartHour({ dayStartHour: 9 }), 4, 'out-of-range values fall back to 4am');
+  assert.equal(dayStartHour({ dayStartHour: '2' }), 4);
 });
 
 test('addDays crosses months, years and daylight saving', () => {

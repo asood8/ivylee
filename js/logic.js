@@ -7,12 +7,26 @@
 // A task can appear on several days' plans when it carries over.
 
 export const MAX_TASKS = 6;
-// The app's day starts at 4am, so planning at 1am still counts as "tonight".
+// By default the app's day ends at 4am, so planning at 1am still counts as "tonight".
+// People can move it anywhere from midnight to 6am (state.dayStartHour).
 export const DAY_START_HOUR = 4;
+export const LATEST_DAY_START = 6;
 export const FREEZES_PER_MONTH = 2;
 
 export function emptyState() {
-  return { version: 1, tasks: {}, plans: {}, welcomed: false, installHintDismissed: false };
+  return {
+    version: 1,
+    tasks: {},
+    plans: {},
+    welcomed: false,
+    installHintDismissed: false,
+    dayStartHour: DAY_START_HOUR,
+  };
+}
+
+export function dayStartHour(state) {
+  const hour = state.dayStartHour;
+  return Number.isInteger(hour) && hour >= 0 && hour <= LATEST_DAY_START ? hour : DAY_START_HOUR;
 }
 
 // ---------- Dates (always 'YYYY-MM-DD' strings in local time) ----------
@@ -35,15 +49,15 @@ export function addDays(key, n) {
   return dateKey(date);
 }
 
-export function logicalToday(now = new Date()) {
+export function logicalToday(now = new Date(), startHour = DAY_START_HOUR) {
   const date = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
-  if (now.getHours() < DAY_START_HOUR) date.setDate(date.getDate() - 1);
+  if (now.getHours() < startHour) date.setDate(date.getDate() - 1);
   return dateKey(date);
 }
 
-// When the app's current day ends: the next 4am.
-export function nextDayStart(now = new Date()) {
-  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), DAY_START_HOUR);
+// When the app's current day ends: the next 4am, or whatever hour the day is set to end.
+export function nextDayStart(now = new Date(), startHour = DAY_START_HOUR) {
+  const next = new Date(now.getFullYear(), now.getMonth(), now.getDate(), startHour);
   if (next <= now) next.setDate(next.getDate() + 1);
   return next;
 }
@@ -80,9 +94,18 @@ function unfinishedIds(state, date) {
 }
 
 // If there's no list for today, carry over what's unfinished from the last list.
-// Returns true if a list was created.
+// Returns true if anything changed.
 export function rollOver(state, today) {
-  if (state.plans[today]) return false;
+  // A carried-over list for a day that hasn't started yet means the clock went back:
+  // the day end was moved later, or the phone changed time zone. Undo it.
+  let changed = false;
+  for (const [date, plan] of Object.entries(state.plans)) {
+    if (plan.auto && date > today) {
+      delete state.plans[date];
+      changed = true;
+    }
+  }
+  if (state.plans[today]) return changed;
   const prev = latestPlanBefore(state, today);
   if (!prev) return false;
   const ids = unfinishedIds(state, prev).slice(0, MAX_TASKS);

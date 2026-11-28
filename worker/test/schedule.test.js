@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isValidTime, isValidTimeZone, nextReminder } from '../src/schedule.js';
+import { afterDue, isValidTime, isValidTimeZone, nextReminder } from '../src/schedule.js';
 
 const at = (iso) => Date.parse(iso);
 const iso = (ms) => new Date(ms).toISOString();
@@ -48,4 +48,88 @@ test('checks times and time zones', () => {
   assert.ok(!isValidTimeZone('Not/AZone'));
   assert.ok(!isValidTimeZone(''));
   assert.ok(!isValidTimeZone(undefined));
+});
+
+// ---------- Repeats ----------
+
+// 11pm reminders in New York, every 30 minutes, day ends at 4am. Nov 27, 2026 is EST (UTC-5).
+const row = (changes) => ({
+  time: '23:00',
+  time_zone: 'America/New_York',
+  repeat_minutes: 30,
+  day_end: 4,
+  next_at: at('2026-11-27T23:00:00-05:00'),
+  night_end: 0,
+  skip_until: 0,
+  ...changes,
+});
+const plan = (r, now) => {
+  const { message, nextAt, nightEnd } = afterDue(r, at(now));
+  return { message, nextAt: iso(nextAt), nightEnd: nightEnd && iso(nightEnd) };
+};
+
+test('the first reminder starts tonight’s repeats, which end when the day does', () => {
+  assert.deepEqual(plan(row(), '2026-11-27T23:01:00-05:00'), {
+    message: 'first',
+    nextAt: '2026-11-28T04:30:00.000Z', // 11:30pm
+    nightEnd: '2026-11-28T09:00:00.000Z', // 4am
+  });
+});
+
+test('repeats continue through the night', () => {
+  const r = row({ next_at: at('2026-11-28T00:00:00-05:00'), night_end: at('2026-11-28T04:00:00-05:00') });
+  assert.deepEqual(plan(r, '2026-11-28T00:02:00-05:00'), {
+    message: 'repeat',
+    nextAt: '2026-11-28T05:30:00.000Z', // 12:30am
+    nightEnd: '2026-11-28T09:00:00.000Z',
+  });
+});
+
+test('the one before the day ends says it’s the last, then tomorrow starts over', () => {
+  const r = row({ next_at: at('2026-11-28T03:30:00-05:00'), night_end: at('2026-11-28T04:00:00-05:00') });
+  assert.deepEqual(plan(r, '2026-11-28T03:31:00-05:00'), {
+    message: 'last',
+    nextAt: '2026-11-29T04:00:00.000Z', // 11pm on Nov 28
+    nightEnd: 0,
+  });
+});
+
+test('once tomorrow’s list is written, the rest of the night is skipped', () => {
+  const r = row({
+    next_at: at('2026-11-27T23:30:00-05:00'),
+    night_end: at('2026-11-28T04:00:00-05:00'),
+    skip_until: at('2026-11-28T04:00:00-05:00'),
+  });
+  assert.deepEqual(plan(r, '2026-11-27T23:31:00-05:00'), {
+    message: null,
+    nextAt: '2026-11-29T04:00:00.000Z',
+    nightEnd: 0,
+  });
+});
+
+test('just once means no repeats', () => {
+  assert.deepEqual(plan(row({ repeat_minutes: 0 }), '2026-11-27T23:01:00-05:00'), {
+    message: 'first',
+    nextAt: '2026-11-29T04:00:00.000Z',
+    nightEnd: 0,
+  });
+});
+
+test('a late run catches up without doubling up', () => {
+  const r = row({ next_at: at('2026-11-27T23:30:00-05:00'), night_end: at('2026-11-28T04:00:00-05:00') });
+  assert.equal(plan(r, '2026-11-28T00:20:00-05:00').nextAt, '2026-11-28T05:30:00.000Z'); // 12:30am
+  assert.equal(plan(r, '2026-11-28T02:00:00-05:00').message, null, 'over 2 hours late is skipped');
+});
+
+test('a day ending at midnight leaves room for one repeat after an 11pm reminder', () => {
+  const first = afterDue(row({ day_end: 0 }), at('2026-11-27T23:01:00-05:00'));
+  assert.equal(first.message, 'first');
+  assert.equal(iso(first.nightEnd), '2026-11-28T05:00:00.000Z'); // midnight
+  const second = afterDue(row({ day_end: 0, next_at: first.nextAt, night_end: first.nightEnd }), first.nextAt + 60_000);
+  assert.equal(second.message, 'last');
+});
+
+test('repeats stop after 6 hours even if the day end is far off', () => {
+  const r = row({ time: '05:00', next_at: at('2026-11-28T05:00:00-05:00') });
+  assert.equal(iso(afterDue(r, at('2026-11-28T05:01:00-05:00')).nightEnd), '2026-11-28T16:00:00.000Z'); // 11am
 });

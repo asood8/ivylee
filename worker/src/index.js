@@ -2,7 +2,7 @@
 // cron trigger sends the ones that are due. It never sees anyone's tasks: only a push address,
 // a time, a time zone and, when someone has already planned tonight, how long to stay quiet.
 
-import { isValidTime, isValidTimeZone, nextReminder } from './schedule.js';
+import { afterDue, isValidTime, isValidTimeZone, nextReminder } from './schedule.js';
 import { b64urlDecode, importVapidKey, sendPush } from './webpush.js';
 
 // The push services browsers use. Subscriptions pointing anywhere else are refused.
@@ -15,20 +15,34 @@ const PUSH_HOSTS = [
 const MAX_SUBSCRIPTIONS = 5000;
 const MAX_BODY_BYTES = 4096;
 const SENDS_PER_RUN = 20; // the free plan allows 50 outgoing requests per run
-const TOO_LATE_MS = 2 * 60 * 60 * 1000; // a reminder this overdue is skipped, not sent late
 const MAX_SKIP_MS = 2 * 24 * 60 * 60 * 1000;
 const MAX_FAILURES = 3;
 const TEST_COOLDOWN_MS = 30 * 1000;
+const REPEAT_CHOICES = [0, 15, 30, 60]; // minutes; 0 means just once
+const DEFAULT_DAY_END = 4;
+const LATEST_DAY_END = 6;
 
-const REMINDER = {
-  title: 'Plan tomorrow',
-  body: 'Write down the six most important things to do tomorrow, in order.',
-  view: 'plan',
-};
-const TEST = {
-  title: 'Test reminder',
-  body: 'Reminders are working. You’ll get one each evening at the time you chose.',
-  view: 'plan',
+const MESSAGES = {
+  first: {
+    title: 'Plan tomorrow',
+    body: 'Write down the six most important things to do tomorrow, in order.',
+    view: 'plan',
+  },
+  repeat: {
+    title: 'Tomorrow’s list isn’t written yet',
+    body: 'Write it now and these reminders stop for tonight.',
+    view: 'plan',
+  },
+  last: {
+    title: 'Last reminder tonight',
+    body: 'Tomorrow’s list still isn’t written. Write it before your day ends.',
+    view: 'plan',
+  },
+  test: {
+    title: 'Test reminder',
+    body: 'Reminders are working. You’ll get one each evening at the time you chose.',
+    view: 'plan',
+  },
 };
 
 class HttpError extends Error {
@@ -100,6 +114,10 @@ async function subscribe(env, body, now) {
   const auth = checkKey(subscription.keys?.auth, 16);
   if (!isValidTime(body.time)) throw new HttpError(400, 'bad-time');
   if (!isValidTimeZone(body.timeZone)) throw new HttpError(400, 'bad-time-zone');
+  const repeat = body.repeatMinutes ?? 0;
+  if (!REPEAT_CHOICES.includes(repeat)) throw new HttpError(400, 'bad-repeat');
+  const dayEnd = body.dayEnd ?? DEFAULT_DAY_END;
+  if (!Number.isInteger(dayEnd) || dayEnd < 0 || dayEnd > LATEST_DAY_END) throw new HttpError(400, 'bad-day-end');
   const skipUntil = checkSkip(body.skipUntil, now);
   const id = await idFor(endpoint);
 
@@ -109,16 +127,21 @@ async function subscribe(env, body, now) {
     if (count >= MAX_SUBSCRIPTIONS) throw new HttpError(503, 'full');
   }
 
+  // A settings change in the middle of tonight's repeats keeps them going, unless the
+  // reminder time itself changed.
   const nextAt = nextReminder(body.time, body.timeZone, now);
   await env.DB.prepare(
-    `INSERT INTO subscriptions (id, endpoint, p256dh, auth, time, time_zone, next_at, skip_until, created_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+    `INSERT INTO subscriptions
+       (id, endpoint, p256dh, auth, time, time_zone, next_at, skip_until, created_at, repeat_minutes, day_end)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
      ON CONFLICT (id) DO UPDATE SET
        p256dh = excluded.p256dh, auth = excluded.auth, time = excluded.time,
-       time_zone = excluded.time_zone, next_at = excluded.next_at,
-       skip_until = excluded.skip_until, failures = 0`,
+       time_zone = excluded.time_zone, skip_until = excluded.skip_until, failures = 0,
+       repeat_minutes = excluded.repeat_minutes, day_end = excluded.day_end,
+       next_at = CASE WHEN night_end > ?9 AND time = excluded.time THEN next_at ELSE excluded.next_at END,
+       night_end = CASE WHEN night_end > ?9 AND time = excluded.time THEN night_end ELSE 0 END`,
   )
-    .bind(id, endpoint, p256dh, auth, body.time, body.timeZone, nextAt, skipUntil, now)
+    .bind(id, endpoint, p256dh, auth, body.time, body.timeZone, nextAt, skipUntil, now, repeat, dayEnd)
     .run();
   return json({ ok: true, nextAt });
 }
@@ -147,7 +170,7 @@ async function test(env, body, now) {
   if (now - row.last_test < TEST_COOLDOWN_MS) throw new HttpError(429, 'slow-down');
   await env.DB.prepare('UPDATE subscriptions SET last_test = ? WHERE id = ?').bind(now, id).run();
 
-  const result = await deliver(row, TEST, env);
+  const result = await deliver(row, MESSAGES.test, env);
   if (result === 'gone') {
     await env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(id).run();
     throw new HttpError(404, 'not-subscribed');
@@ -158,7 +181,8 @@ async function test(env, body, now) {
 
 // ---------- Sending ----------
 
-// Runs every few minutes: sends the reminders that are due and schedules each one's next.
+// Runs every few minutes: sends the reminders that are due and schedules each one's next,
+// which is a repeat later tonight or the first reminder tomorrow.
 export async function sendDue(env, now) {
   if (!env.VAPID_PRIVATE_KEY) {
     console.error('VAPID_PRIVATE_KEY is not set, so no reminders can be sent.');
@@ -173,40 +197,40 @@ export async function sendDue(env, now) {
 
   const outcomes = await Promise.all(
     results.map(async (row) => {
-      let nextAt;
+      let plan;
       try {
-        nextAt = nextReminder(row.time, row.time_zone, now);
+        plan = afterDue(row, now);
       } catch {
         return { row, result: 'gone' };
       }
-      const skip = row.skip_until > now || now - row.next_at > TOO_LATE_MS;
-      return { row, nextAt, result: skip ? 'skipped' : await deliver(row, REMINDER, env) };
+      if (!plan.message) return { row, plan, result: 'skipped' };
+      // An undelivered repeat is pointless once the next one is due.
+      const ttl = row.repeat_minutes ? row.repeat_minutes * 60 : 4 * 3600;
+      return { row, plan, result: await deliver(row, MESSAGES[plan.message], env, ttl) };
     }),
   );
 
   const counts = {};
-  const statements = outcomes.map(({ row, nextAt, result }) => {
+  const statements = outcomes.map(({ row, plan, result }) => {
     counts[result] = (counts[result] ?? 0) + 1;
     const failures = result === 'failed' ? row.failures + 1 : result === 'sent' ? 0 : row.failures;
     if (result === 'gone' || failures >= MAX_FAILURES) {
       return env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(row.id);
     }
-    return env.DB.prepare('UPDATE subscriptions SET next_at = ?, failures = ? WHERE id = ?').bind(
-      nextAt,
-      failures,
-      row.id,
-    );
+    return env.DB.prepare(
+      'UPDATE subscriptions SET next_at = ?, night_end = ?, failures = ? WHERE id = ?',
+    ).bind(plan.nextAt, plan.nightEnd, failures, row.id);
   });
   await env.DB.batch(statements);
   console.log('Reminders:', JSON.stringify(counts));
 }
 
 // 'sent', 'gone' (the device unsubscribed), 'failed' (refused) or 'error' (try again next time).
-async function deliver(row, message, env) {
+async function deliver(row, message, env, ttl) {
   const host = new URL(row.endpoint).hostname;
   let response;
   try {
-    response = await sendPush(row, JSON.stringify(message), await vapidKey(env), env.VAPID_SUBJECT);
+    response = await sendPush(row, JSON.stringify(message), await vapidKey(env), env.VAPID_SUBJECT, { ttl });
   } catch (error) {
     console.error(`Push to ${host} failed:`, error);
     return 'error';

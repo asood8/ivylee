@@ -33,10 +33,13 @@ const monthDay = (date) => format(date, { month: 'long', day: 'numeric' });
 const fullDate = (date) => format(date, { weekday: 'long', month: 'long', day: 'numeric' });
 const plural = (n, one, many) => (n === 1 ? one : many);
 const tomorrow = () => L.addDays(today, 1);
+const dayEnd = () => L.dayStartHour(state);
 const isEvening = () => {
   const hour = new Date().getHours();
-  return hour >= 17 || hour < L.DAY_START_HOUR;
+  return hour >= 17 || hour < dayEnd();
 };
+// Between midnight and the end of the day, the calendar has moved on but the day hasn't.
+const pastMidnight = () => L.dateKey(new Date()) !== today;
 
 const icons = {
   up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
@@ -48,9 +51,10 @@ function persist() {
   if (!save(state)) showToast('Couldn’t save. Storage on this device may be full.');
 }
 
-// Moves to a new day when the clock passes 4am, carrying over unfinished tasks.
+// Moves to a new day when the clock passes the end of the day (4am unless changed),
+// carrying over unfinished tasks.
 function refreshDay() {
-  today = L.logicalToday();
+  today = L.logicalToday(new Date(), dayEnd());
   if (L.rollOver(state, today)) persist();
 }
 
@@ -151,7 +155,7 @@ function todayView() {
       <header class="masthead">
         <div>
           <h1 class="title" tabindex="-1">${weekday(today)}</h1>
-          <p class="subtitle">${monthDay(today)}</p>
+          <p class="subtitle">${monthDay(today)}${pastMidnight() ? `, until ${dayEndText()}` : ''}</p>
         </div>
         ${streak.count ? `<button class="chip" data-action="go" data-view="progress">${streak.count}-night streak</button>` : ''}
       </header>
@@ -460,6 +464,8 @@ function progressView() {
         </dl>
       </section>
 
+      ${dayBlock()}
+
       ${remindersBlock()}
 
       <section class="block" aria-labelledby="data-title">
@@ -488,8 +494,30 @@ const formatTime = (time) => {
   );
 };
 
-// If tomorrow's list is written, tonight's reminder isn't needed until the day ends at 4am.
-const plannedUntil = () => (L.plannedNight(state, today) ? L.nextDayStart().getTime() : 0);
+const hourLabel = (hour) => (hour === 0 ? 'Midnight' : formatTime(`${hour}:00`));
+const dayEndText = () => (dayEnd() === 0 ? 'midnight' : formatTime(`${dayEnd()}:00`));
+const repeatLabels = { 15: 'Every 15 minutes', 30: 'Every 30 minutes', 60: 'Every hour', 0: 'Don’t repeat' };
+
+// If tomorrow's list is written, tonight's reminders aren't needed until the day ends.
+const plannedUntil = () =>
+  L.plannedNight(state, today) ? L.nextDayStart(new Date(), dayEnd()).getTime() : 0;
+
+function dayBlock() {
+  const options = Array.from({ length: L.LATEST_DAY_START + 1 }, (_, hour) => hour)
+    .map((hour) => `<option value="${hour}"${hour === dayEnd() ? ' selected' : ''}>${hourLabel(hour)}</option>`)
+    .join('');
+  return `
+    <section class="block" aria-labelledby="day-title">
+      <h2 class="section-title" id="day-title">Your day</h2>
+      <div class="settings">
+        <div class="setting">
+          <label for="day-end">Day ends at</label>
+          <select id="day-end" class="setting-input">${options}</select>
+        </div>
+      </div>
+      <p class="fine">Until then, it’s still the same day, so a list you write late at night counts for tonight. Pick a time around when you usually fall asleep. Times follow your phone’s clock.</p>
+    </section>`;
+}
 
 function remindersBlock() {
   if (!R.available) return '';
@@ -517,11 +545,15 @@ function remindersBlock() {
 
 function reminderSettings(s) {
   const busy = reminderBusy ? ' disabled' : '';
-  const status = s.on
-    ? `<p>You’ll get a reminder at ${formatTime(s.time)} each evening${
-        s.skipIfPlanned ? ', unless tomorrow’s list is already written' : ''
-      }.</p>`
-    : '<p class="quiet">One notification each evening, so you remember to write tomorrow’s list.</p>';
+  let status = '<p class="quiet">Get reminded each evening until tomorrow’s list is written.</p>';
+  if (s.on && s.repeat) {
+    status = `<p>You’ll get a reminder at ${formatTime(s.time)}, then ${repeatLabels[s.repeat].toLowerCase()} until tomorrow’s list is written or your day ends at ${dayEndText()}.</p>`;
+  } else if (s.on) {
+    status = `<p>You’ll get one reminder at ${formatTime(s.time)} each evening, unless tomorrow’s list is already written.</p>`;
+  }
+  const repeatOptions = R.REPEAT_CHOICES.map(
+    (minutes) => `<option value="${minutes}"${minutes === s.repeat ? ' selected' : ''}>${repeatLabels[minutes]}</option>`,
+  ).join('');
   const actions = s.on
     ? `<div class="button-row">
         <button class="button" data-action="reminders-test"${busy}>Send a test</button>
@@ -535,17 +567,15 @@ function reminderSettings(s) {
     <div class="settings">
       <div class="setting">
         <label for="reminder-time">Remind me at</label>
-        <input type="time" id="reminder-time" class="time-input" value="${esc(s.time)}" required${busy}>
+        <input type="time" id="reminder-time" class="setting-input" value="${esc(s.time)}" required${busy}>
       </div>
-      <label class="setting">
-        <span>Skip nights when tomorrow’s list is already written</span>
-        <input type="checkbox" id="reminder-skip"${s.skipIfPlanned ? ' checked' : ''}${busy}>
-      </label>
+      <div class="setting">
+        <label for="reminder-repeat">Then</label>
+        <select id="reminder-repeat" class="setting-input"${busy}>${repeatOptions}</select>
+      </div>
     </div>
     ${actions}
-    <p class="fine">To send reminders, a small server stores this device’s notification address, your reminder time and time zone${
-      s.skipIfPlanned ? ', and whether tomorrow’s list is written' : ''
-    }. It never sees your tasks.</p>`;
+    <p class="fine">To send reminders, a small server stores this device’s notification address, your reminder settings and time zone, and whether tomorrow’s list is written. It never sees your tasks.</p>`;
 }
 
 // Runs a reminder change. `action` starts right away, inside the tap, because iPhone only
@@ -697,9 +727,9 @@ app.addEventListener('click', (event) => {
       break;
     case 'reminders-on': {
       const time = app.querySelector('#reminder-time')?.value || R.getSettings().time;
-      const skip = app.querySelector('#reminder-skip')?.checked ?? true;
+      const repeat = Number(app.querySelector('#reminder-repeat')?.value ?? R.getSettings().repeat);
       runReminder(
-        () => R.turnOn(time, skip),
+        () => R.turnOn(time, repeat),
         () => `Reminders are on for ${formatTime(R.getSettings().time)}.`,
       );
       break;
@@ -715,7 +745,7 @@ app.addEventListener('click', (event) => {
 
 let timeChange;
 app.addEventListener('change', (event) => {
-  const { id, value, checked } = event.target;
+  const { id, value } = event.target;
   if (id === 'reminder-time') {
     // Wait for the picker to settle, so one change doesn't become several server calls.
     clearTimeout(timeChange);
@@ -725,13 +755,29 @@ app.addEventListener('change', (event) => {
         changeReminder({ time: value }, `Reminder time changed to ${formatTime(value)}.`);
       }
     }, 600);
-  } else if (id === 'reminder-skip') {
+  } else if (id === 'reminder-repeat') {
+    const repeat = Number(value);
     changeReminder(
-      { skipIfPlanned: checked },
-      checked ? 'Nights you’ve already planned will be skipped.' : 'You’ll get a reminder every night.',
+      { repeat },
+      repeat ? `Reminders will repeat ${repeatLabels[repeat].toLowerCase()}.` : 'You’ll get one reminder each evening.',
     );
+  } else if (id === 'day-end') {
+    setDayEnd(Number(value));
   }
 });
+
+function setDayEnd(hour) {
+  state.dayStartHour = hour;
+  persist();
+  refreshDay();
+  wasEvening = isEvening();
+  render();
+  showToast(`Your day now ends at ${dayEndText()}.`);
+  // Repeats stop at the end of the day, so the reminder server needs the new time too.
+  R.check()
+    .then(() => R.syncPlanned())
+    .catch(() => {});
+}
 
 app.addEventListener('input', (event) => {
   const input = event.target.closest('.slot-input');
@@ -786,13 +832,14 @@ function checkClock({ returning = false } = {}) {
   wasEvening = isEvening();
   if (today !== before || (view !== 'plan' && (returning || eveningChanged))) render();
   if (today !== before || returning) R.syncPlanned();
+  if (returning) R.clearShown();
 }
 document.addEventListener('visibilitychange', () => checkClock({ returning: true }));
 setInterval(checkClock, 60_000);
 
 // ---------- Start ----------
 
-R.init({ until: plannedUntil });
+R.init({ until: plannedUntil, dayEndHour: dayEnd });
 refreshDay();
 
 // Tapping a reminder opens the app at ?view=plan.
@@ -815,6 +862,7 @@ if ('serviceWorker' in navigator) {
 }
 
 if (R.available && R.supported) {
+  R.clearShown();
   R.check()
     .then((turnedOff) => {
       if (turnedOff && view === 'progress') render();

@@ -1,6 +1,6 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
-const CACHE = 'ivylee-v2';
+const CACHE = 'ivylee-v3';
 const APP_FILES = [
   './',
   './index.html',
@@ -61,11 +61,12 @@ self.addEventListener('push', (event) => {
   } catch {
     // Not JSON; show the default reminder.
   }
+  // No tag: a repeat that replaced the last one might arrive silently, and repeats need
+  // to be noticed. The app clears them all when it opens.
   event.waitUntil(
     self.registration.showNotification(message.title || 'Plan tomorrow', {
       body: message.body || 'Write down the six most important things to do tomorrow, in order.',
       icon: './icons/icon-192.png',
-      tag: 'ivylee-reminder',
       data: { view: message.view === 'today' ? 'today' : 'plan' },
     }),
   );

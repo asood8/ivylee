@@ -38,10 +38,10 @@ What works now:
 - **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
 - **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.
 - **Stuck task warnings.** A task on its third day gets a nudge to split it up or drop it.
-- **Evening reminder.** One notification at a time you choose, so planning becomes part of your evening routine. Tapping it opens tomorrow's list. It can skip nights you've already planned.
+- **Evening reminders that don't let you forget.** A notification at the time you choose, then every 15 minutes, 30 minutes or hour until tomorrow's list is written. They stop the moment you save it. Tapping one opens tomorrow's list.
 - **Works offline,** and your lists never leave your device. Export a backup file any time.
 
-The day rolls over at 4am, so planning after midnight still counts as tonight.
+The day ends at 4am by default, so planning after midnight still counts as tonight. Night owls can move it anywhere from midnight to 6am. Times follow your phone's clock and time zone.
 
 Reminders on iPhone need iOS 16.4 or later, and only work from the home-screen app. They're sent by a [small server](worker/) that stores only where and when to send them, never your tasks.
 
@@ -54,7 +54,7 @@ Coming next:
 ## Design principles
 
 - **Don't punish missed days.** Missing one day barely affects a habit. Quitting after a missed day does.
-- **One notification, not ten.** Too many reminders get ignored.
+- **Reminders that stop when you act.** Repeats keep coming only until tomorrow's list is written, then stop for the night. Nothing nags about things you've already done.
 - **No guilt trips.** Encouragement, not shame.
 - **Progress over points.** Points and badges get old fast. Seeing yourself improve doesn't.
 

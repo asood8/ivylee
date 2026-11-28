@@ -69,6 +69,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -680,33 +681,22 @@ a {
   border-bottom: 1px solid var(--rule);
 }
 
-label.setting {
-  cursor: pointer;
-}
-
-.time-input {
+.setting-input {
   flex: none;
   min-width: 112px;
+  max-width: 60%;
   min-height: 40px;
   padding: 6px 10px;
   border: 1.5px solid var(--rule);
   border-radius: 8px;
-  background: transparent;
+  background: var(--paper);
   font-weight: 650;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-.time-input::-webkit-date-and-time-value {
+.setting-input::-webkit-date-and-time-value {
   text-align: right;
-}
-
-.setting input[type='checkbox'] {
-  flex: none;
-  width: 22px;
-  height: 22px;
-  margin: 0;
-  accent-color: var(--red);
 }
 
 .setting :disabled {
