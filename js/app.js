@@ -20,6 +20,7 @@ let today = L.logicalToday();
 let view = state.welcomed ? 'today' : 'welcome';
 let planDate = today; // the day the planner is editing
 let entering = false; // animate the current task in on the next render
+let installPrompt = null; // Chrome and Edge's "install this app" prompt, once offered
 let reminderBusy = false; // waiting on the reminder server
 const drafts = {}; // unsaved planner edits, by date
 
@@ -74,7 +75,13 @@ function refreshDay() {
 
 // ---------- Rendering ----------
 
-const views = { welcome: welcomeView, today: todayView, plan: planView, progress: progressView };
+const views = {
+  welcome: welcomeView,
+  install: installView,
+  today: todayView,
+  plan: planView,
+  progress: progressView,
+};
 
 function currentTab() {
   if (view === 'plan') return planDate === today ? 'today' : 'plan';
@@ -105,31 +112,84 @@ function go(next, { date } = {}) {
 
 // ---------- Welcome ----------
 
+const ruledSteps = (steps) => `
+  <ol class="ruled steps">
+    ${steps.map((step, i) => `<li><span class="rank">${i + 1}</span><span>${step}</span></li>`).join('')}
+  </ol>`;
+
 function welcomeView() {
+  const masthead = `
+    <header class="masthead">
+      <h1 class="display" tabindex="-1">Six things.<br>One at a time.</h1>
+    </header>
+    <p class="lede">The Ivy Lee method is a daily routine from 1918. It takes a few minutes each evening.</p>`;
+
+  // New on iPhone, in Safari: adding it to the Home Screen comes first. Only the Home Screen
+  // app can send reminders, and it keeps its own lists, separate from Safari's.
+  if (!state.welcomed && isIOS && !isStandalone) {
+    return `
+      <section class="welcome">
+        ${masthead}
+        ${installSteps()}
+        <div class="actions"><button class="link" data-action="start">Use it in Safari instead</button></div>
+      </section>`;
+  }
+
   const steps = [
     'Each evening, write down the six most important things to do tomorrow.',
     'Put them in order of importance.',
     'The next day, work on the first task until it’s done. Then start the second.',
     'Anything you don’t finish moves to the next day’s list.',
   ];
-  const action = state.welcomed
-    ? '<button class="button" data-action="go" data-view="progress">Back</button>'
-    : `<button class="button primary" data-action="start">Write ${isEvening() ? 'tomorrow' : 'today'}’s list</button>`;
+  let action = '<button class="button" data-action="go" data-view="progress">Back</button>';
+  if (!state.welcomed) {
+    action = `<button class="button primary" data-action="start">Write ${isEvening() ? 'tomorrow' : 'today'}’s list</button>`;
+    if (installPrompt) action += '<button class="button" data-action="install">Install the app</button>';
+  }
+  // Moving from Safari to the Home Screen app, or to a new phone.
+  const restore = state.welcomed
+    ? ''
+    : '<p class="aside"><button class="link" data-action="import">Restore a backup</button></p>';
+  return `
+    <section class="welcome">
+      ${masthead}
+      ${ruledSteps(steps)}
+      <div class="actions">${action}</div>
+      ${restore}
+    </section>`;
+}
+
+function installSteps() {
+  return `
+    <section class="block install" aria-labelledby="install-title">
+      <h2 class="section-title" id="install-title">First, add it to your Home Screen</h2>
+      <p>It opens full screen like an app, works offline, and can remind you to plan and to finish your top 3. In Safari, it can’t send reminders.</p>
+      ${ruledSteps([
+        'Tap <strong>Share</strong>. On iOS 26 and later, it’s in the three-dot menu next to the address bar.',
+        'Scroll down and tap <strong>Add to Home Screen</strong>.',
+        'Leave <strong>Open as Web App</strong> on, then tap <strong>Add</strong>.',
+        'Open Ivy Lee from your Home Screen.',
+      ])}
+      <p class="fine">The Home Screen app keeps its own lists, separate from Safari’s, so it’s best to add it before you start.</p>
+    </section>`;
+}
+
+// For people already using it in Safari: how to add it, and how to bring their lists along.
+function installView() {
+  const hasLists = Object.keys(state.plans).length > 0;
   return `
     <section class="welcome">
       <header class="masthead">
-        <h1 class="display" tabindex="-1">Six things.<br>One at a time.</h1>
+        <h1 class="title" tabindex="-1">Add to Home Screen</h1>
       </header>
-      <p class="lede">The Ivy Lee method is a daily routine from 1918. It takes a few minutes each evening.</p>
-      <ol class="ruled steps">
-        ${steps.map((step, i) => `<li><span class="rank">${i + 1}</span><span>${step}</span></li>`).join('')}
-      </ol>
+      ${installSteps()}
       ${
-        isIOS && !isStandalone
-          ? '<p class="aside">On iPhone, tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>. It opens like an app and works offline.</p>'
+        hasLists
+          ? `<p>To bring your lists along, tap <strong>Export backup</strong> to save them to a file. Then open the Home Screen app, tap <strong>Restore a backup</strong>, and choose that file.</p>
+             <div class="button-row"><button class="button" data-action="export">Export backup</button></div>`
           : ''
       }
-      <div class="actions">${action}</div>
+      <div class="actions"><button class="button" data-action="go" data-view="today">Back</button></div>
     </section>`;
 }
 
@@ -146,7 +206,7 @@ function todayView() {
   if (isIOS && !isStandalone && !state.installHintDismissed) {
     notes.push(`
       <div class="note">
-        <p>Install it: tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>.</p>
+        <p>Reminders only work from the Home Screen app. <button class="link" data-action="go" data-view="install">How to add it</button></p>
         <button class="link" data-action="dismiss-install">Dismiss</button>
       </div>`);
   }
@@ -661,7 +721,7 @@ function remindersBlock() {
   let body;
   if (isIOS && !isStandalone) {
     body =
-      '<p class="quiet">Reminders work in the home-screen app. In Safari, tap <strong>Share</strong>, then <strong>Add to Home Screen</strong>, and open Ivy Lee from there.</p>';
+      '<p class="quiet">Reminders only work from the Home Screen app. <button class="link" data-action="go" data-view="install">How to add it</button></p>';
   } else if (!R.supported) {
     body = '<p class="quiet">This browser can’t show notifications, so reminders aren’t available here.</p>';
   } else if (R.permission() === 'denied') {
@@ -912,6 +972,13 @@ app.addEventListener('click', (event) => {
       delete drafts[planDate];
       go('today');
       break;
+    case 'install':
+      installPrompt?.prompt();
+      installPrompt?.userChoice.finally(() => {
+        installPrompt = null;
+        render();
+      });
+      break;
     case 'export':
       exportBackup();
       break;
@@ -1067,6 +1134,18 @@ if (opened === 'plan' && state.welcomed) {
   planDate = tomorrow();
 }
 render();
+
+// Chrome and Edge (Android, desktop) offer an install prompt; show it as a button instead of
+// their banner. iPhone has no such prompt, so it gets written steps instead.
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installPrompt = event;
+  if (view === 'welcome') render();
+});
+window.addEventListener('appinstalled', () => {
+  installPrompt = null;
+  if (view === 'welcome') render();
+});
 
 if ('serviceWorker' in navigator) {
   // Updates. iPhone keeps a home-screen app paused instead of restarting it, so look for a

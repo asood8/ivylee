@@ -2,7 +2,7 @@
 
 A personal productivity app built on the Ivy Lee method: every evening, pick the six most important things to do tomorrow, then work through them one at a time.
 
-**Try it:** [asood8.github.io/ivylee](https://asood8.github.io/ivylee/). On iPhone, open it in Safari, tap **Share**, then **Add to Home Screen**.
+**Try it:** [asood8.github.io/ivylee](https://asood8.github.io/ivylee/). On iPhone, open it in Safari and add it to your Home Screen: tap **Share** (in the three-dot menu on iOS 26), then **Add to Home Screen**. The app walks you through it, and reminders only work once it's added.
 
 > **Status:** early version. Planning, the focus screen, streaks, progress and evening reminders work.
 
