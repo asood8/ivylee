@@ -1,6 +1,7 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
-const CACHE = 'ivylee-v4';
+// Change CACHE with every release: a changed service worker is how the app notices an update.
+const CACHE = 'ivylee-v5';
 const DATA_CACHE = 'ivylee-data'; // the app's copy of today's list, for reminders
 const APP_FILES = [
   './',
@@ -19,8 +20,10 @@ const APP_FILES = [
 const NETWORK_TIMEOUT_MS = 4000;
 
 self.addEventListener('install', (event) => {
+  // 'reload' skips the browser's own cache, so a new version never saves old files.
+  const fresh = APP_FILES.map((url) => new Request(url, { cache: 'reload' }));
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(APP_FILES)).then(() => self.skipWaiting()),
+    caches.open(CACHE).then((cache) => cache.addAll(fresh)).then(() => self.skipWaiting()),
   );
 });
 
@@ -38,15 +41,27 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET' || new URL(request.url).origin !== self.location.origin) return;
-  event.respondWith(networkFirst(request));
+  event.respondWith(networkFirst(event));
 });
 
-async function networkFirst(request) {
+async function networkFirst(event) {
+  const { request } = event;
   const cache = await caches.open(CACHE);
-  try {
-    const response = await withTimeout(fetch(request), NETWORK_TIMEOUT_MS);
-    if (response.ok) cache.put(request, response.clone());
+  // GitHub Pages lets browsers reuse files for 10 minutes without asking, which kept the
+  // home-screen app on old versions. 'no-cache' always asks the server whether a file
+  // changed (a quick "no" when it hasn't).
+  const fresh =
+    request.mode === 'navigate'
+      ? new Request(request.url, { cache: 'no-cache', credentials: 'same-origin' })
+      : new Request(request, { cache: 'no-cache' });
+  const network = fetch(fresh).then((response) => {
+    if (response.ok) return cache.put(request, response.clone()).then(() => response);
     return response;
+  });
+  // Even if the page gives up waiting and uses the saved copy, finish saving the new one.
+  event.waitUntil(network.catch(() => {}));
+  try {
+    return await withTimeout(network, NETWORK_TIMEOUT_MS);
   } catch {
     const cached =
       (await cache.match(request, { ignoreSearch: true })) ||

@@ -1069,7 +1069,29 @@ if (opened === 'plan' && state.welcomed) {
 render();
 
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // Updates. iPhone keeps a home-screen app paused instead of restarting it, so look for a
+  // new version each time it comes back to the foreground. When one takes over, reload into
+  // it, unless a list is being written; then it waits until the next time the app opens.
+  const hadController = !!navigator.serviceWorker.controller;
+  let updateReady = false;
+  const reloadIfIdle = () => {
+    if (updateReady && view !== 'plan') location.reload();
+  };
+  navigator.serviceWorker
+    .register('./sw.js', { updateViaCache: 'none' })
+    .then((registration) => {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        reloadIfIdle();
+        registration.update().catch(() => {});
+      });
+    })
+    .catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadController) return; // the first install, not an update
+    updateReady = true;
+    reloadIfIdle();
+  });
   // A reminder tapped while the app is already open.
   navigator.serviceWorker.addEventListener('message', (event) => {
     if (event.data?.type !== 'open' || !state.welcomed) return;
