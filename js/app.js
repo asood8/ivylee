@@ -14,6 +14,7 @@ const isIOS =
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone =
   matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isAndroid = /Android/i.test(navigator.userAgent);
 
 let state = load();
 let today = L.logicalToday();
@@ -144,12 +145,12 @@ function welcomeView() {
   let action = '<button class="button" data-action="go" data-view="progress">Back</button>';
   if (!state.welcomed) {
     action = `<button class="button primary" data-action="start">Write ${isEvening() ? 'tomorrow' : 'today'}’s list</button>`;
-    if (installPrompt) action += '<button class="button" data-action="install">Install the app</button>';
   }
   // Moving from Safari to the Home Screen app, or to a new phone.
   const restore = state.welcomed
     ? ''
-    : '<p class="aside"><button class="link" data-action="import">Restore a backup</button></p>';
+    : `${isStandalone ? '' : `<p class="aside">${installMessage()}</p>`}
+       <p class="aside"><button class="link" data-action="import">Restore a backup</button></p>`;
   return `
     <section class="welcome">
       ${masthead}
@@ -157,6 +158,24 @@ function welcomeView() {
       <div class="actions">${action}</div>
       ${restore}
     </section>`;
+}
+
+// A gentle nudge for anyone using the website instead of the installed app, worded for
+// their device. People can dismiss it and keep using the website.
+function installMessage() {
+  const lead = 'Ivy Lee is built to be a phone app.';
+  if (isIOS) {
+    return `${lead} Add it to your Home Screen to get reminders. <button class="link" data-action="go" data-view="install">How to add it</button>`;
+  }
+  if (isAndroid) {
+    return installPrompt
+      ? `${lead} Install it to get reminders and open it like any other app. <button class="link" data-action="install">Install</button>`
+      : `${lead} To install it, open your browser’s menu and tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.`;
+  }
+  const address = esc(`${location.host}${location.pathname.replace(/index\.html$/, '')}`);
+  return `${lead} Open <strong>${address}</strong> on your phone and add it to your Home Screen.${
+    installPrompt ? ' <button class="link" data-action="install">Or install it on this computer</button>' : ''
+  }`;
 }
 
 function installSteps() {
@@ -203,10 +222,10 @@ function todayView() {
   const tomorrowPlanned = !!state.plans[tomorrow()];
 
   const notes = [];
-  if (isIOS && !isStandalone && !state.installHintDismissed) {
+  if (!isStandalone && !state.installHintDismissed) {
     notes.push(`
       <div class="note">
-        <p>Reminders only work from the Home Screen app. <button class="link" data-action="go" data-view="install">How to add it</button></p>
+        <p>${installMessage()}</p>
         <button class="link" data-action="dismiss-install">Dismiss</button>
       </div>`);
   }
@@ -1140,11 +1159,11 @@ render();
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   installPrompt = event;
-  if (view === 'welcome') render();
+  if (view === 'welcome' || view === 'today') render();
 });
 window.addEventListener('appinstalled', () => {
   installPrompt = null;
-  if (view === 'welcome') render();
+  if (view === 'welcome' || view === 'today') render();
 });
 
 if ('serviceWorker' in navigator) {
