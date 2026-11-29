@@ -1,7 +1,7 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
 // Change CACHE with every release: a changed service worker is how the app notices an update.
-const CACHE = 'ivylee-v7';
+const CACHE = 'ivylee-v8';
 const DATA_CACHE = 'ivylee-data'; // the app's copy of today's list, for reminders
 const APP_FILES = [
   './',

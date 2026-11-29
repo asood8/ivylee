@@ -34,6 +34,7 @@ What works now:
 - **Quick planning.** Tonight's list for tomorrow starts with today's unfinished tasks. Add up to six and move them up or down to rank them.
 - **Focus screen.** Your current task is shown big, with its rank. The rest of the list sits underneath.
 - **Satisfying check-offs.** Finishing a task crosses it out and rolls the number to the next one. Finishing #1 gets its own message. Mis-tapped? Undo.
+- **Out of order is fine.** Did #4 before #2? Swipe it right in the list, or tap it, to mark it done.
 - **Automatic carry-over.** If you skip a night, yesterday's unfinished tasks become today's list.
 - **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
 - **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.

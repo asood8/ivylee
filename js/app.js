@@ -319,17 +319,35 @@ function restOfList(items, current) {
   const rows = items
     .map((task, i) => ({ task, rank: i + 1 }))
     .filter(({ task }) => task !== current)
-    .map(
-      ({ task, rank }) => `
-        <li class="${task.doneThatDay ? 'is-done' : ''}">
-          <span class="rank">${rank}</span>
-          <span class="text">${task.doneThatDay ? '<span class="sr-only">Done: </span>' : ''}${esc(task.text)}${
-            !task.doneThatDay && L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : ''
-          }</span>
-        </li>`,
-    )
+    .map(({ task, rank }) => {
+      if (task.doneThatDay) {
+        return `
+          <li class="is-done">
+            <span class="rank">${rank}</span>
+            <span class="text"><span class="sr-only">Done: </span>${esc(task.text)}</span>
+          </li>`;
+      }
+      // Not done yet: swipe it right, or tap it and then "Mark done", to finish it out of order.
+      const boss = L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : '';
+      return `
+        <li class="swipe-row" data-id="${esc(task.id)}">
+          <span class="swipe-reveal" aria-hidden="true">${icons.check}Done</span>
+          <div class="swipe-content">
+            <button type="button" class="row-toggle" aria-expanded="false">
+              <span class="rank">${rank}</span><span class="text">${esc(task.text)}${boss}</span>
+            </button>
+            <button type="button" class="row-done" data-action="complete" data-id="${esc(task.id)}">Mark done</button>
+          </div>
+        </li>`;
+    })
     .join('');
-  return rows ? `<ol class="ruled tasks" aria-label="The rest of today’s list">${rows}</ol>` : '';
+  if (!rows) return '';
+  const open = items.some((t) => t !== current && !t.doneThatDay);
+  const hint =
+    open && !state.swipeHintSeen
+      ? '<p class="list-hint">Did one out of order? Swipe it right, or tap it, to mark it done.</p>'
+      : '';
+  return `<ol class="ruled tasks" aria-label="The rest of today’s list">${rows}</ol>${hint}`;
 }
 
 function levelRow() {
@@ -415,16 +433,20 @@ function eveningBlock(items, current, tomorrowPlanned, streak) {
     </section>`;
 }
 
-function complete(id, button) {
+// Marks a task done, from the big "Mark done" button or from a row in the rest of the list
+// (swiped, or tapped and then "Mark done").
+function complete(id, source) {
   const task = state.tasks[id];
   if (!task || task.done) return;
-  button.disabled = true;
+  if (source?.tagName === 'BUTTON') source.disabled = true;
+  const row = source?.closest('.swipe-row');
 
   const items = L.dayItems(state, today);
   const rank = items.findIndex((t) => t.id === id) + 1;
   const before = game();
   const wonBefore = L.isWin(state, today);
   L.completeTask(state, id, today);
+  if (row) state.swipeHintSeen = true;
   persist();
   const after = game();
 
@@ -440,17 +462,19 @@ function complete(id, button) {
   }
 
   const finish = () => {
-    entering = !reduceMotion.matches;
+    entering = !row && !reduceMotion.matches; // the current task only changes from the big button
     render();
     entering = false;
     showToast(message, { undoId: id });
   };
-  const card = app.querySelector('.focus');
-  if (card && !reduceMotion.matches) {
-    card.classList.add('completing');
-    setTimeout(finish, 540);
-  } else {
+  if (reduceMotion.matches) {
     finish();
+  } else if (row) {
+    row.classList.add('row-completing');
+    setTimeout(finish, 300);
+  } else {
+    app.querySelector('.focus')?.classList.add('completing');
+    setTimeout(finish, 540);
   }
 }
 
@@ -955,7 +979,70 @@ function hideToast() {
 
 // ---------- Events ----------
 
+// Swiping a task in the rest of the list to the right marks it done, for things that got
+// finished out of order. Vertical drags are left alone so the page still scrolls.
+let swipe = null;
+let swipedAt = 0;
+const swipeThreshold = (row) => Math.min(140, row.offsetWidth * 0.35);
+
+app.addEventListener('pointerdown', (event) => {
+  const row = event.target.closest('.swipe-row');
+  if (!row || event.button !== 0 || event.target.closest('.row-done')) return;
+  swipe = { row, x: event.clientX, y: event.clientY, dx: 0, active: false, pointer: event.pointerId };
+});
+
+app.addEventListener('pointermove', (event) => {
+  if (!swipe || event.pointerId !== swipe.pointer) return;
+  const dx = event.clientX - swipe.x;
+  const dy = event.clientY - swipe.y;
+  if (!swipe.active) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+      swipe = null; // scrolling, not swiping
+      return;
+    }
+    if (dx < 10 || dx < Math.abs(dy)) return;
+    swipe.active = true;
+    swipe.row.classList.add('swiping');
+    swipe.row.setPointerCapture?.(event.pointerId);
+  }
+  swipe.dx = Math.max(0, dx);
+  swipe.row.style.setProperty('--swipe', `${swipe.dx}px`);
+  swipe.row.classList.toggle('will-complete', swipe.dx >= swipeThreshold(swipe.row));
+});
+
+function endSwipe(event) {
+  if (!swipe || event.pointerId !== swipe.pointer) return;
+  const { row, active, dx } = swipe;
+  swipe = null;
+  if (!active) return; // a tap, handled as a click
+  swipedAt = Date.now(); // so the click that follows a swipe doesn't count as a tap
+  row.classList.remove('swiping');
+  if (event.type === 'pointerup' && dx >= swipeThreshold(row)) {
+    complete(row.dataset.id, row);
+  } else {
+    row.style.removeProperty('--swipe');
+    row.classList.remove('will-complete');
+  }
+}
+app.addEventListener('pointerup', endSwipe);
+app.addEventListener('pointercancel', endSwipe);
+
 app.addEventListener('click', (event) => {
+  // Tapping a task in the rest of the list shows its "Mark done" button.
+  const toggle = event.target.closest('.row-toggle');
+  if (toggle) {
+    if (Date.now() - swipedAt < 400) return;
+    const row = toggle.closest('.swipe-row');
+    const opening = !row.classList.contains('open');
+    for (const other of app.querySelectorAll('.swipe-row.open')) {
+      other.classList.remove('open');
+      other.querySelector('.row-toggle').setAttribute('aria-expanded', 'false');
+    }
+    row.classList.toggle('open', opening);
+    toggle.setAttribute('aria-expanded', String(opening));
+    return;
+  }
+
   const el = event.target.closest('[data-action]');
   if (!el) return;
   switch (el.dataset.action) {
