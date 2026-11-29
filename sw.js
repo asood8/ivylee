@@ -1,6 +1,7 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
-const CACHE = 'ivylee-v3';
+const CACHE = 'ivylee-v4';
+const DATA_CACHE = 'ivylee-data'; // the app's copy of today's list, for reminders
 const APP_FILES = [
   './',
   './index.html',
@@ -27,7 +28,9 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key))))
+      .then((keys) =>
+        Promise.all(keys.filter((key) => key !== CACHE && key !== DATA_CACHE).map((key) => caches.delete(key))),
+      )
       .then(() => self.clients.claim()),
   );
 });
@@ -63,14 +66,60 @@ self.addEventListener('push', (event) => {
   }
   // No tag: a repeat that replaced the last one might arrive silently, and repeats need
   // to be noticed. The app clears them all when it opens.
+  const ready = message.kind === 'task' ? taskMessage(message.phase) : Promise.resolve(message);
   event.waitUntil(
-    self.registration.showNotification(message.title || 'Plan tomorrow', {
-      body: message.body || 'Write down the six most important things to do tomorrow, in order.',
-      icon: './icons/icon-192.png',
-      data: { view: message.view === 'today' ? 'today' : 'plan' },
-    }),
+    ready.then((m) =>
+      self.registration.showNotification(m.title || 'Plan tomorrow', {
+        body: m.body || 'Write down the six most important things to do tomorrow, in order.',
+        icon: './icons/icon-192.png',
+        data: { view: m.view === 'today' ? 'today' : 'plan' },
+      }),
+    ),
   );
 });
+
+// A reminder about today's top 3. The server only says how pressing it is (phase 1-3); the
+// task itself comes from the app's copy of the list on this phone.
+async function taskMessage(phase = 1) {
+  let data = null;
+  try {
+    const response = await (await caches.open(DATA_CACHE)).match('./__tasks.json');
+    data = response ? await response.json() : null;
+  } catch {
+    // Use the general message below.
+  }
+  if (!data?.lists) return { title: 'Today’s top 3', body: 'Open Ivy Lee to see what’s next.', view: 'today' };
+
+  const today = logicalToday(data.dayStartHour ?? 4);
+  let items = data.lists[today];
+  if (!items) {
+    // No list written for today: the app carries over what's unfinished from the last one.
+    const earlier = Object.keys(data.lists).filter((d) => d < today).sort().pop();
+    items = earlier ? data.lists[earlier].filter((t) => !t.done) : [];
+  }
+  if (!items.length) {
+    return { title: 'No list for today yet', body: 'Write down the most important things to do today, in order.', view: 'today' };
+  }
+  const top = items.slice(0, 3);
+  const index = top.findIndex((t) => !t.done);
+  if (index < 0) return { title: 'Today’s top 3 are done', body: 'No more reminders about them today.', view: 'today' };
+
+  const left = top.filter((t) => !t.done).length;
+  const bodies =
+    index === 0
+      ? ['Your most important task today.', 'Still not done. Make it the next thing you do.', 'The day is running out, and #1 isn’t done.']
+      : [`${left} of today’s top 3 to go.`, `${left} of today’s top 3 to go. Keep going.`, `The day is running out. ${left} of the top 3 to go.`];
+  return { title: `#${index + 1} ${top[index].text}`, body: bodies[phase - 1] ?? bodies[0], view: 'today' };
+}
+
+// The app's day, which ends at 4am unless changed. Same rule as logicalToday in logic.js.
+function logicalToday(startHour) {
+  const now = new Date();
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12);
+  if (now.getHours() < startHour) day.setDate(day.getDate() - 1);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`;
+}
 
 // Opens the planner for tomorrow, reusing the app if it's already open.
 self.addEventListener('notificationclick', (event) => {

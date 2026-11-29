@@ -37,26 +37,31 @@ What works now:
 - **Automatic carry-over.** If you skip a night, yesterday's unfinished tasks become today's list.
 - **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
 - **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.
-- **Stuck task warnings.** A task on its third day gets a nudge to split it up or drop it.
+- **A game you can win every day.**
+  - Finished tasks earn XP: more for #1, and more for finishing early.
+  - Finishing #1–#3 wins the day, and wins build a streak.
+  - A task stuck on the list for three days becomes a boss, worth extra.
+  - Leveling up unlocks color themes. Levels never go down.
+- **Reminders about today's top 3.** They start at a time you pick, come every few hours at first, and come more often toward evening, until #1–#3 are done. Busy? Pause them for an hour, for three hours, or until evening.
 - **Evening reminders that don't let you forget.** A notification at the time you choose, then every 15 minutes, 30 minutes or hour until tomorrow's list is written. They stop the moment you save it. Tapping one opens tomorrow's list.
+- **A look back when you plan.** Writing tomorrow's list starts with how today went. If you've been finishing fewer than three tasks a day, it suggests keeping the top 3 to what matters most.
 - **Works offline,** and your lists never leave your device. Export a backup file any time.
 
 The day ends at 4am by default, so planning after midnight still counts as tonight. Night owls can move it anywhere from midnight to 6am. Times follow your phone's clock and time zone.
 
-Reminders on iPhone need iOS 16.4 or later, and only work from the home-screen app. They're sent by a [small server](worker/) that stores only where and when to send them, never your tasks.
+Reminders on iPhone need iOS 16.4 or later, and only work from the home-screen app. They're sent by a [small server](worker/) that stores only where and when to send them, never your tasks. Reminders about a task show its name, but your phone fills that in itself from its own copy of the list.
 
 Coming next:
 
-- **Weekly fresh start.** Weekly scores reset every Monday, so a bad week ends instead of hanging over you.
-- **Milestone unlocks and weekly challenges.** New themes and small challenges keep things from getting stale.
+- **Weekly fresh start and challenges.** Every Monday brings a new small challenge, like "Finish #1 before noon three times", so a bad week ends instead of hanging over you.
 - **Weekly summary.** For example: "Finished #1 on 6 of 7 days."
 
 ## Design principles
 
 - **Don't punish missed days.** Missing one day barely affects a habit. Quitting after a missed day does.
-- **Reminders that stop when you act.** Repeats keep coming only until tomorrow's list is written, then stop for the night. Nothing nags about things you've already done.
-- **No guilt trips.** Encouragement, not shame.
-- **Progress over points.** Points and badges get old fast. Seeing yourself improve doesn't.
+- **Reminders that stop when you act.** Reminders keep coming until the thing is done (today's top 3, or tomorrow's list), then stop. Nothing nags about what you've already done.
+- **No guilt trips.** Encouragement, not shame. Levels never go down, and days without a list don't break the win streak.
+- **Points for real work only.** XP comes from finishing tasks, weighted toward what matters most and toward finishing early. Opening the app earns nothing, and padding the list with small tasks doesn't win the day.
 
 ## Roadmap
 
@@ -67,8 +72,11 @@ Coming next:
 - [x] Planning streak with freezes, and progress heatmap
 - [x] Stuck task warnings
 - [x] Evening reminders (web push, sent from a small Cloudflare Worker)
-- [ ] Weekly reset and summary
-- [ ] Milestone unlocks and weekly challenges
+- [x] A day end you can set, and repeat reminders
+- [x] Reminders about today's top 3, with pausing
+- [x] XP, levels, winning the day, bosses and unlockable themes
+- [x] A look back at today when planning tomorrow
+- [ ] Weekly fresh start, challenges and summary
 
 ## Running it locally
 

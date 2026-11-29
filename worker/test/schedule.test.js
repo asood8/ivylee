@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { afterDue, isValidTime, isValidTimeZone, nextReminder } from '../src/schedule.js';
+import {
+  afterDue,
+  isValidTime,
+  isValidTimeZone,
+  nextReminder,
+  nextTaskReminder,
+  taskPhase,
+} from '../src/schedule.js';
 
 const at = (iso) => Date.parse(iso);
 const iso = (ms) => new Date(ms).toISOString();
@@ -132,4 +139,64 @@ test('a day ending at midnight leaves room for one repeat after an 11pm reminder
 test('repeats stop after 6 hours even if the day end is far off', () => {
   const r = row({ time: '05:00', next_at: at('2026-11-28T05:00:00-05:00') });
   assert.equal(iso(afterDue(r, at('2026-11-28T05:01:00-05:00')).nightEnd), '2026-11-28T16:00:00.000Z'); // 11am
+});
+
+// ---------- Reminders about today's tasks ----------
+
+// From 9am, with the evening reminder at 11pm, in New York (EST on Nov 28, 2026).
+const day = (changes) => ({
+  time: '23:00',
+  time_zone: 'America/New_York',
+  task_time: '09:00',
+  task_quiet_until: 0,
+  ...changes,
+});
+const nextTask = (r, now) => {
+  const next = nextTaskReminder(r, at(now));
+  return next && new Date(next).toLocaleTimeString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+};
+
+test('task reminders come every 3 hours, then hourly, then every 30 minutes', () => {
+  const times = [];
+  let now = at('2026-11-28T08:00:00-05:00');
+  for (let next = nextTaskReminder(day(), now); next < at('2026-11-29T00:00:00-05:00'); next = nextTaskReminder(day(), next)) {
+    times.push(new Date(next).toLocaleTimeString('en-US', { timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit' }));
+  }
+  assert.deepEqual(times, [
+    '9:00 AM', '12:00 PM', '3:00 PM', // every 3 hours
+    '5:00 PM', '6:00 PM', '7:00 PM', // hourly for the 6 hours before 11pm
+    '8:00 PM', '8:30 PM', '9:00 PM', '9:30 PM', '10:00 PM', '10:30 PM', // every 30 minutes
+  ]);
+});
+
+test('after the evening reminder, task reminders wait for tomorrow morning', () => {
+  assert.equal(nextTask(day(), '2026-11-28T22:45:00-05:00'), 'Sun 9:00 AM');
+});
+
+test('a pause brings a reminder right when it ends', () => {
+  const r = day({ task_quiet_until: at('2026-11-28T10:10:00-05:00') });
+  assert.equal(nextTask(r, '2026-11-28T09:05:00-05:00'), 'Sat 10:10 AM');
+  // Then the usual schedule picks up again.
+  assert.equal(nextTask(r, '2026-11-28T10:10:00-05:00'), 'Sat 12:00 PM');
+});
+
+test('top 3 done means quiet until tomorrow', () => {
+  const r = day({ task_quiet_until: at('2026-11-29T04:00:00-05:00') });
+  assert.equal(nextTask(r, '2026-11-28T13:00:00-05:00'), 'Sun 9:00 AM');
+});
+
+test('task reminders can be off', () => {
+  assert.equal(nextTaskReminder(day({ task_time: '' }), at('2026-11-28T08:00:00-05:00')), 0);
+});
+
+test('an evening reminder after midnight stretches the day', () => {
+  const r = day({ time: '00:30', task_time: '10:00' });
+  assert.equal(nextTask(r, '2026-11-28T23:50:00-05:00'), 'Sun 12:00 AM');
+  assert.equal(nextTask(r, '2026-11-29T00:05:00-05:00'), 'Sun 10:00 AM');
+});
+
+test('reminders get more pressing as the evening gets closer', () => {
+  assert.equal(taskPhase(day(), at('2026-11-28T09:00:00-05:00')), 1);
+  assert.equal(taskPhase(day(), at('2026-11-28T17:00:00-05:00')), 2);
+  assert.equal(taskPhase(day(), at('2026-11-28T20:30:00-05:00')), 3);
 });

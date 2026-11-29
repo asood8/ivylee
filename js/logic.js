@@ -154,12 +154,21 @@ export function savePlan(state, date, today, open, makeId) {
   state.plans[date] = { ids, plannedOn: existing ? existing.plannedOn : today };
 }
 
-export function completeTask(state, id, today) {
-  if (state.tasks[id]) state.tasks[id].done = today;
+// Records when and at what rank a task was finished; the game scores both.
+export function completeTask(state, id, today, now = Date.now()) {
+  const task = state.tasks[id];
+  if (!task) return;
+  task.doneRank = rankOf(state, today, id) || null;
+  task.done = today;
+  task.doneAt = now;
 }
 
 export function undoTask(state, id) {
-  if (state.tasks[id]) state.tasks[id].done = null;
+  const task = state.tasks[id];
+  if (!task) return;
+  task.done = null;
+  delete task.doneAt;
+  delete task.doneRank;
 }
 
 // How many lists (up to and including `date`) a task has been on.
@@ -251,6 +260,128 @@ export function topTaskStats(state, today, span = 30) {
 
 export function totalDone(state) {
   return Object.values(state.tasks).filter((t) => t.done).length;
+}
+
+// Average tasks finished per day over the last `span` days that had a list, not counting
+// today. Null when there's nothing to go on yet.
+export function recentPace(state, today, span = 7) {
+  const counts = [];
+  for (let i = 1; i <= span; i++) {
+    const items = dayItems(state, addDays(today, -i));
+    if (items.length) counts.push(items.filter((t) => t.doneThatDay).length);
+  }
+  return counts.length ? counts.reduce((a, b) => a + b, 0) / counts.length : null;
+}
+
+// ---------- Game: XP, levels, winning the day, bosses ----------
+//
+// Everything is worked out from the lists themselves, so undoing a task undoes its XP, and
+// nothing can drift out of step.
+
+export const TOP = 3; // finish #1-#3 to win the day
+export const BOSS_DAYS = 3; // a task on its third list (or later) is a boss
+const RANK_XP = [50, 30, 20, 10, 10, 10];
+const BOSS_XP = 50;
+const WIN_XP = 50;
+const PLAN_XP = 10;
+
+// Color themes, unlocked by level.
+export const THEMES = [
+  { id: 'card', name: 'Index card', level: 1 },
+  { id: 'forest', name: 'Forest', level: 3 },
+  { id: 'graphite', name: 'Graphite', level: 5 },
+  { id: 'dusk', name: 'Dusk', level: 8 },
+  { id: 'ember', name: 'Ember', level: 12 },
+];
+
+// Finishing earlier is worth more: +50% before noon, +25% before 5pm. Hours after midnight
+// (before the day ends) count as late.
+export function earlyBonus(doneAt, startHour = DAY_START_HOUR) {
+  if (!doneAt) return 1;
+  const hour = new Date(doneAt).getHours();
+  if (hour < startHour) return 1;
+  if (hour < 12) return 1.5;
+  if (hour < 17) return 1.25;
+  return 1;
+}
+
+export function isBoss(state, id, date) {
+  return daysOnList(state, id, date) >= BOSS_DAYS;
+}
+
+// XP for one finished task: more for higher ranks, earlier finishes and bosses.
+export function taskXp(state, task, date, startHour = DAY_START_HOUR) {
+  const rank = task.doneRank ?? rankOf(state, date, task.id);
+  const base = RANK_XP[rank - 1] ?? RANK_XP[RANK_XP.length - 1];
+  return Math.round(base * earlyBonus(task.doneAt, startHour)) + (isBoss(state, task.id, date) ? BOSS_XP : 0);
+}
+
+// The day is won once #1-#3 are done. A list needs at least three tasks to win.
+export function isWin(state, date) {
+  const items = dayItems(state, date);
+  return items.length >= TOP && items.slice(0, TOP).every((t) => t.doneThatDay);
+}
+
+// How many of today's top 3 are still open.
+export function topLeft(state, date) {
+  return dayItems(state, date)
+    .slice(0, TOP)
+    .filter((t) => !t.doneThatDay).length;
+}
+
+// Everything earned on one day: finished tasks, winning, and writing the next day's list.
+export function dayXp(state, date, startHour = DAY_START_HOUR) {
+  let xp = 0;
+  for (const task of dayItems(state, date)) {
+    if (task.doneThatDay) xp += taskXp(state, task, date, startHour);
+  }
+  if (isWin(state, date)) xp += WIN_XP;
+  if (plannedNight(state, date)) xp += PLAN_XP;
+  return xp;
+}
+
+export function totalXp(state, today, startHour = DAY_START_HOUR) {
+  const days = new Set();
+  for (const date of Object.keys(state.plans)) {
+    if (date <= today) days.add(date);
+    if (addDays(date, -1) <= today) days.add(addDays(date, -1)); // the night it was planned
+  }
+  let xp = 0;
+  for (const date of days) xp += dayXp(state, date, startHour);
+  return xp;
+}
+
+// Level n starts at 50·n·(n−1) XP: 0, 100, 300, 600, 1000, 1500, ...
+export function levelFor(xp) {
+  let level = 1;
+  while (xp >= 50 * (level + 1) * level) level++;
+  return { level, start: 50 * level * (level - 1), next: 50 * (level + 1) * level };
+}
+
+// Days in a row won. Days without a list are rest days and don't break it, and today
+// only counts once it's won.
+export function winStreak(state, today) {
+  let count = 0;
+  const dates = Object.keys(state.plans)
+    .filter((d) => d <= today)
+    .sort()
+    .reverse();
+  for (const date of dates) {
+    if (isWin(state, date)) count++;
+    else if (date !== today) break;
+  }
+  return count;
+}
+
+export function gameStats(state, today, startHour = DAY_START_HOUR) {
+  let wins = 0;
+  for (let i = 0; i < 30; i++) if (isWin(state, addDays(today, -i))) wins++;
+  const bosses = Object.values(state.tasks).filter((t) => t.done && isBoss(state, t.id, t.done)).length;
+  return { xp: totalXp(state, today, startHour), winStreak: winStreak(state, today), winsLast30: wins, bosses };
+}
+
+export function unlockedThemes(level) {
+  return THEMES.filter((theme) => theme.level <= level);
 }
 
 // ---------- Backups ----------

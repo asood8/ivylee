@@ -2,7 +2,15 @@
 // cron trigger sends the ones that are due. It never sees anyone's tasks: only a push address,
 // a time, a time zone and, when someone has already planned tonight, how long to stay quiet.
 
-import { afterDue, isValidTime, isValidTimeZone, nextReminder } from './schedule.js';
+import {
+  TOO_LATE_MS,
+  afterDue,
+  isValidTime,
+  isValidTimeZone,
+  nextReminder,
+  nextTaskReminder,
+  taskPhase,
+} from './schedule.js';
 import { b64urlDecode, importVapidKey, sendPush } from './webpush.js';
 
 // The push services browsers use. Subscriptions pointing anywhere else are refused.
@@ -118,7 +126,10 @@ async function subscribe(env, body, now) {
   if (!REPEAT_CHOICES.includes(repeat)) throw new HttpError(400, 'bad-repeat');
   const dayEnd = body.dayEnd ?? DEFAULT_DAY_END;
   if (!Number.isInteger(dayEnd) || dayEnd < 0 || dayEnd > LATEST_DAY_END) throw new HttpError(400, 'bad-day-end');
+  const taskTime = body.taskTime ?? '';
+  if (taskTime !== '' && !isValidTime(taskTime)) throw new HttpError(400, 'bad-task-time');
   const skipUntil = checkSkip(body.skipUntil, now);
+  const taskQuiet = checkSkip(body.taskQuietUntil, now);
   const id = await idFor(endpoint);
 
   const known = await env.DB.prepare('SELECT 1 FROM subscriptions WHERE id = ?').bind(id).first();
@@ -130,31 +141,46 @@ async function subscribe(env, body, now) {
   // A settings change in the middle of tonight's repeats keeps them going, unless the
   // reminder time itself changed.
   const nextAt = nextReminder(body.time, body.timeZone, now);
+  const taskNext = nextTaskReminder(
+    { time: body.time, time_zone: body.timeZone, task_time: taskTime, task_quiet_until: taskQuiet },
+    now,
+  );
   await env.DB.prepare(
     `INSERT INTO subscriptions
-       (id, endpoint, p256dh, auth, time, time_zone, next_at, skip_until, created_at, repeat_minutes, day_end)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+       (id, endpoint, p256dh, auth, time, time_zone, next_at, skip_until, created_at, repeat_minutes, day_end,
+        task_time, task_quiet_until, task_next_at)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
      ON CONFLICT (id) DO UPDATE SET
        p256dh = excluded.p256dh, auth = excluded.auth, time = excluded.time,
        time_zone = excluded.time_zone, skip_until = excluded.skip_until, failures = 0,
        repeat_minutes = excluded.repeat_minutes, day_end = excluded.day_end,
+       task_time = excluded.task_time, task_quiet_until = excluded.task_quiet_until,
+       task_next_at = excluded.task_next_at,
        next_at = CASE WHEN night_end > ?9 AND time = excluded.time THEN next_at ELSE excluded.next_at END,
        night_end = CASE WHEN night_end > ?9 AND time = excluded.time THEN night_end ELSE 0 END`,
   )
-    .bind(id, endpoint, p256dh, auth, body.time, body.timeZone, nextAt, skipUntil, now, repeat, dayEnd)
+    .bind(id, endpoint, p256dh, auth, body.time, body.timeZone, nextAt, skipUntil, now, repeat, dayEnd, taskTime, taskQuiet, taskNext)
     .run();
-  return json({ ok: true, nextAt });
+  return json({ ok: true, nextAt, taskNextAt: taskNext });
 }
 
-// Tomorrow's list was written (or cleared): stay quiet until `skipUntil`, or 0 to stop skipping.
+// What the app knows that the server doesn't. `skipUntil`: tomorrow's list is written, so no
+// evening reminders until then. `taskQuietUntil`: busy, or today's top 3 are done, so no task
+// reminders until then. Either can be left out; 0 clears it.
 async function planned(env, body, now) {
   const id = await idFor(checkEndpoint(body.endpoint, env));
-  const skipUntil = checkSkip(body.skipUntil, now);
-  const { meta } = await env.DB.prepare('UPDATE subscriptions SET skip_until = ? WHERE id = ?')
-    .bind(skipUntil, id)
+  const row = await env.DB.prepare('SELECT * FROM subscriptions WHERE id = ?').bind(id).first();
+  if (!row) throw new HttpError(404, 'not-subscribed');
+  const skipUntil = body.skipUntil === undefined ? row.skip_until : checkSkip(body.skipUntil, now);
+  const taskQuiet =
+    body.taskQuietUntil === undefined ? row.task_quiet_until : checkSkip(body.taskQuietUntil, now);
+  const taskNext = nextTaskReminder({ ...row, task_quiet_until: taskQuiet }, now);
+  await env.DB.prepare(
+    'UPDATE subscriptions SET skip_until = ?, task_quiet_until = ?, task_next_at = ? WHERE id = ?',
+  )
+    .bind(skipUntil, taskQuiet, taskNext, id)
     .run();
-  if (!meta.changes) throw new HttpError(404, 'not-subscribed');
-  return json({ ok: true });
+  return json({ ok: true, taskNextAt: taskNext });
 }
 
 async function unsubscribe(env, body) {
@@ -181,48 +207,70 @@ async function test(env, body, now) {
 
 // ---------- Sending ----------
 
-// Runs every few minutes: sends the reminders that are due and schedules each one's next,
-// which is a repeat later tonight or the first reminder tomorrow.
+// Runs every few minutes: sends the reminders that are due and schedules each one's next.
 export async function sendDue(env, now) {
   if (!env.VAPID_PRIVATE_KEY) {
     console.error('VAPID_PRIVATE_KEY is not set, so no reminders can be sent.');
     return;
   }
   const { results } = await env.DB.prepare(
-    'SELECT * FROM subscriptions WHERE next_at <= ? ORDER BY next_at LIMIT ?',
+    `SELECT * FROM subscriptions
+     WHERE next_at <= ?1 OR (task_next_at > 0 AND task_next_at <= ?1)
+     ORDER BY MIN(next_at, CASE WHEN task_next_at > 0 THEN task_next_at ELSE next_at END)
+     LIMIT ?2`,
   )
     .bind(now, SENDS_PER_RUN)
     .all();
   if (!results.length) return;
 
-  const outcomes = await Promise.all(
-    results.map(async (row) => {
-      let plan;
-      try {
-        plan = afterDue(row, now);
-      } catch {
-        return { row, result: 'gone' };
-      }
-      if (!plan.message) return { row, plan, result: 'skipped' };
-      // An undelivered repeat is pointless once the next one is due.
-      const ttl = row.repeat_minutes ? row.repeat_minutes * 60 : 4 * 3600;
-      return { row, plan, result: await deliver(row, MESSAGES[plan.message], env, ttl) };
-    }),
-  );
-
+  const outcomes = await Promise.all(results.map((row) => sendForRow(row, env, now)));
   const counts = {};
-  const statements = outcomes.map(({ row, plan, result }) => {
-    counts[result] = (counts[result] ?? 0) + 1;
-    const failures = result === 'failed' ? row.failures + 1 : result === 'sent' ? 0 : row.failures;
-    if (result === 'gone' || failures >= MAX_FAILURES) {
+  const statements = outcomes.map(({ row, sent, update }) => {
+    for (const result of sent) counts[result] = (counts[result] ?? 0) + 1;
+    let failures = row.failures + sent.filter((r) => r === 'failed').length;
+    if (sent.includes('sent')) failures = 0;
+    if (sent.includes('gone') || failures >= MAX_FAILURES) {
       return env.DB.prepare('DELETE FROM subscriptions WHERE id = ?').bind(row.id);
     }
     return env.DB.prepare(
-      'UPDATE subscriptions SET next_at = ?, night_end = ?, failures = ? WHERE id = ?',
-    ).bind(plan.nextAt, plan.nightEnd, failures, row.id);
+      'UPDATE subscriptions SET next_at = ?, night_end = ?, task_next_at = ?, failures = ? WHERE id = ?',
+    ).bind(update.next_at, update.night_end, update.task_next_at, failures, row.id);
   });
   await env.DB.batch(statements);
   console.log('Reminders:', JSON.stringify(counts));
+}
+
+// One device's due reminders: the evening "plan tomorrow" ones, and the daytime ones about
+// today's tasks. The daytime message only says how pressing it is; the phone fills in the
+// task from its own copy of the list, so the task never comes through here.
+async function sendForRow(row, env, now) {
+  const update = { next_at: row.next_at, night_end: row.night_end, task_next_at: row.task_next_at };
+  const sent = [];
+  try {
+    if (row.next_at <= now) {
+      const plan = afterDue(row, now);
+      update.next_at = plan.nextAt;
+      update.night_end = plan.nightEnd;
+      // An undelivered repeat is pointless once the next one is due.
+      const ttl = row.repeat_minutes ? row.repeat_minutes * 60 : 4 * 3600;
+      sent.push(plan.message ? await deliver(row, MESSAGES[plan.message], env, ttl) : 'skipped');
+    }
+    if (row.task_next_at > 0 && row.task_next_at <= now) {
+      update.task_next_at = nextTaskReminder(row, now);
+      const wanted = row.task_time && row.task_quiet_until <= now && now - row.task_next_at <= TOO_LATE_MS;
+      if (wanted) {
+        const phase = taskPhase(row, now);
+        const ttl = [0, 3 * 3600, 3600, 1800][phase];
+        sent.push(await deliver(row, { kind: 'task', phase, view: 'today' }, env, ttl));
+      } else {
+        sent.push('skipped');
+      }
+    }
+  } catch (error) {
+    console.error('Could not schedule a device:', error);
+    sent.push('gone');
+  }
+  return { row, sent, update };
 }
 
 // 'sent', 'gone' (the device unsubscribed), 'failed' (refused) or 'error' (try again next time).

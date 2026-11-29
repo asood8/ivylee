@@ -40,6 +40,18 @@ const isEvening = () => {
 };
 // Between midnight and the end of the day, the calendar has moved on but the day hasn't.
 const pastMidnight = () => L.dateKey(new Date()) !== today;
+const clock = (ms) => new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(ms));
+
+// The game: XP and level, worked out fresh from the lists.
+function game() {
+  const xp = L.totalXp(state, today, dayEnd());
+  return { xp, ...L.levelFor(xp) };
+}
+const levelPercent = (g) => Math.round(((g.xp - g.start) / (g.next - g.start)) * 100);
+function currentTheme(level) {
+  const theme = L.THEMES.find((t) => t.id === state.theme);
+  return theme && theme.level <= level ? theme.id : 'card';
+}
 
 const icons = {
   up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
@@ -49,6 +61,8 @@ const icons = {
 
 function persist() {
   if (!save(state)) showToast('Couldn’t save. Storage on this device may be full.');
+  R.mirror(mirrorData());
+  R.syncStatus();
 }
 
 // Moves to a new day when the clock passes the end of the day (4am unless changed),
@@ -68,6 +82,7 @@ function currentTab() {
 }
 
 function render({ focusHeading = false } = {}) {
+  document.documentElement.dataset.theme = currentTheme(game().level);
   app.innerHTML = views[view]();
   tabs.hidden = view === 'welcome';
   for (const button of tabs.querySelectorAll('button')) {
@@ -160,7 +175,9 @@ function todayView() {
         ${streak.count ? `<button class="chip" data-action="go" data-view="progress">${streak.count}-night streak</button>` : ''}
       </header>
       ${notes.join('')}
+      ${levelRow()}
       ${main}
+      ${winLine(items)}
       ${restOfList(items, current)}
       ${canEdit ? '<p class="list-actions"><button class="link" data-action="edit-today">Edit today’s list</button></p>' : ''}
       ${eveningBlock(items, current, tomorrowPlanned, streak)}
@@ -185,8 +202,8 @@ function emptyToday(tomorrowPlanned) {
 }
 
 function ageNote(nth) {
-  if (nth >= 3) {
-    return `<p class="age stuck">Day ${nth} on the list. Split it into smaller steps, or drop it if it no longer matters.</p>`;
+  if (nth >= L.BOSS_DAYS) {
+    return `<p class="age boss"><strong>Boss:</strong> day ${nth} on the list. Beat it for 50 extra XP, or split it into smaller steps.</p>`;
   }
   if (nth === 2) return '<p class="age">Carried over</p>';
   return '';
@@ -203,6 +220,7 @@ function focusBlock(items, current) {
         </h2>
         ${ageNote(L.daysOnList(state, current.id, today))}
         <button class="button primary" data-action="complete" data-id="${esc(current.id)}">Mark done</button>
+        ${snoozeRow(rank)}
       </div>
     </section>`;
 }
@@ -226,11 +244,80 @@ function restOfList(items, current) {
       ({ task, rank }) => `
         <li class="${task.doneThatDay ? 'is-done' : ''}">
           <span class="rank">${rank}</span>
-          <span class="text">${task.doneThatDay ? '<span class="sr-only">Done: </span>' : ''}${esc(task.text)}</span>
+          <span class="text">${task.doneThatDay ? '<span class="sr-only">Done: </span>' : ''}${esc(task.text)}${
+            !task.doneThatDay && L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : ''
+          }</span>
         </li>`,
     )
     .join('');
   return rows ? `<ol class="ruled tasks" aria-label="The rest of today’s list">${rows}</ol>` : '';
+}
+
+function levelRow() {
+  const g = game();
+  return `
+    <button class="level-row" data-action="go" data-view="progress" aria-label="Level ${g.level}, ${g.next - g.xp} XP to level ${g.level + 1}. See progress.">
+      <span class="level-name">Level ${g.level}</span>
+      <span class="level-bar" aria-hidden="true"><span style="width: ${levelPercent(g)}%"></span></span>
+      <span class="level-left">${g.next - g.xp} XP to go</span>
+    </button>`;
+}
+
+// Progress toward winning the day: #1-#3 done.
+function winLine(items) {
+  if (!items.length) return '';
+  if (items.length < L.TOP) return '<p class="win-line quiet">Lists with three or more tasks can win the day.</p>';
+  const top = items.slice(0, L.TOP);
+  const left = top.filter((t) => !t.doneThatDay).length;
+  const pips = top
+    .map((t, i) => `<span class="pip${t.doneThatDay ? ' done' : ''}" aria-hidden="true">${i + 1}</span>`)
+    .join('');
+  const streak = L.winStreak(state, today);
+  const text = left
+    ? `Finish #1–#3 to win the day. ${left} to go.`
+    : `Day won${streak > 1 ? `, ${streak} in a row` : ''}. Anything else is a bonus.`;
+  return `<p class="win-line${left ? '' : ' won'}"><span class="pips">${pips}</span><span>${text}</span></p>`;
+}
+
+// "Busy?" buttons that pause task reminders, while they're running.
+function snoozeRow(rank) {
+  const s = R.getSettings();
+  if (!R.supported || !s.on || !s.taskTime || rank > L.TOP || !inTaskWindow(s)) return '';
+  const now = Date.now();
+  if (s.snoozeUntil > now) {
+    return `<p class="snooze">Reminders paused until ${clock(s.snoozeUntil)}. <button class="link" data-action="resume">Resume</button></p>`;
+  }
+  const hour = 60 * 60 * 1000;
+  const evening = nextClockTime(s.time) - 3 * hour; // when they start coming every 30 minutes
+  const options = [
+    [now + hour, '1 hour'],
+    [now + 3 * hour, '3 hours'],
+    ...(evening > now + 3 * hour ? [[evening, `Until ${clock(evening)}`]] : []),
+  ];
+  return `
+    <div class="snooze">
+      <span>Busy? Pause reminders:</span>
+      ${options.map(([until, label]) => `<button class="chip" data-action="snooze" data-until="${until}">${label}</button>`).join('')}
+    </div>`;
+}
+
+// The next time the clock reads `time` ('HH:MM').
+function nextClockTime(time) {
+  const [hour, minute] = time.split(':').map(Number);
+  const at = new Date();
+  at.setHours(hour, minute, 0, 0);
+  if (at <= new Date()) at.setDate(at.getDate() + 1);
+  return at.getTime();
+}
+
+// Task reminders run from their start time until the evening reminder.
+function inTaskWindow(s) {
+  const minutes = (time) => time.split(':').map(Number).reduce((h, m) => h * 60 + m);
+  const now = new Date();
+  const current = now.getHours() * 60 + now.getMinutes();
+  const start = minutes(s.taskTime);
+  const end = minutes(s.time);
+  return end > start ? current >= start && current < end : current >= start || current < end;
 }
 
 function eveningBlock(items, current, tomorrowPlanned, streak) {
@@ -256,13 +343,22 @@ function complete(id, button) {
 
   const items = L.dayItems(state, today);
   const rank = items.findIndex((t) => t.id === id) + 1;
+  const before = game();
+  const wonBefore = L.isWin(state, today);
   L.completeTask(state, id, today);
   persist();
+  const after = game();
 
   const allDone = !L.currentTask(state, today);
   let message = 'Done.';
-  if (allDone) message = items.length === 1 ? 'Done for today.' : `All ${items.length} done.`;
+  if (!wonBefore && L.isWin(state, today)) message = 'You won the day!';
+  else if (allDone) message = items.length === 1 ? 'Done for today.' : `All ${items.length} done.`;
   else if (rank === 1) message = 'Your most important task is done.';
+  message += ` +${after.xp - before.xp} XP.`;
+  if (after.level > before.level) {
+    const unlocked = L.THEMES.find((t) => t.level === after.level);
+    message += ` Level ${after.level}${unlocked ? `, and the ${unlocked.name} theme is unlocked` : ''}!`;
+  }
 
   const finish = () => {
     entering = !reduceMotion.matches;
@@ -338,6 +434,7 @@ function planView() {
           <p class="subtitle">${fullDate(date)}</p>
         </div>
       </header>
+      ${isToday ? '' : reviewBlock()}
       <p class="hint">${hint}</p>
       ${doneRows ? `<ol class="ruled tasks planner-done" aria-label="Already done">${doneRows}</ol>` : ''}
       <ol class="ruled planner">${rows}</ol>
@@ -345,6 +442,38 @@ function planView() {
         <button class="button primary" data-action="save-plan">Save ${isToday ? 'today' : 'tomorrow'}’s list</button>
         <button class="link" data-action="cancel-plan">Cancel</button>
       </div>
+    </section>`;
+}
+
+// A look back at today while planning tomorrow, so tomorrow's list fits what really gets done.
+function reviewBlock() {
+  const items = L.dayItems(state, today);
+  if (!items.length) return '';
+  const done = items.filter((t) => t.doneThatDay).length;
+  const won = L.isWin(state, today);
+  let summary = `${done} of ${items.length} done`;
+  if (won) summary += ', and the day is won.';
+  else summary += items[0].doneThatDay ? ', including #1.' : ', but not #1.';
+
+  const open = items
+    .slice(0, L.TOP)
+    .map((t, i) => (t.doneThatDay ? null : `#${i + 1}`))
+    .filter(Boolean);
+  const chase =
+    !won && items.length >= L.TOP ? `Finish ${open.join(' and ')} before ${dayEndText()} to still win today.` : '';
+
+  const pace = L.recentPace(state, today);
+  let advice = '';
+  if (pace !== null && pace < 1) advice = 'Lately most days end with nothing done. Make #1 something you can finish tomorrow.';
+  else if (pace !== null && pace < 2.5) {
+    advice = `Lately you finish about ${Math.round(pace)} a day, so put only what matters most in the top 3.`;
+  }
+
+  return `
+    <section class="review" aria-label="How today went">
+      <p><strong>Today:</strong> ${summary} +${L.dayXp(state, today, dayEnd())} XP.</p>
+      ${chase ? `<p>${chase}</p>` : ''}
+      ${advice ? `<p class="quiet">${advice}</p>` : ''}
     </section>`;
 }
 
@@ -393,7 +522,7 @@ function savePlanFromDraft() {
   delete drafts[date];
   persist();
   requestPersistence();
-  R.syncPlanned();
+  R.syncStatus();
 
   let message;
   if (!state.plans[date]) message = 'List cleared.';
@@ -444,6 +573,8 @@ function progressView() {
         <p>${detail}</p>
         <p class="quiet">${streak.freezesLeft} of ${L.FREEZES_PER_MONTH} streak freezes left this month. A freeze covers a night you forget, so one slip doesn’t reset your streak.</p>
       </div>
+
+      ${gameBlock()}
 
       <section class="block" aria-labelledby="history-title">
         <h2 class="section-title" id="history-title">Last ${weeks} weeks</h2>
@@ -498,6 +629,12 @@ const hourLabel = (hour) => (hour === 0 ? 'Midnight' : formatTime(`${hour}:00`))
 const dayEndText = () => (dayEnd() === 0 ? 'midnight' : formatTime(`${dayEnd()}:00`));
 const repeatLabels = { 15: 'Every 15 minutes', 30: 'Every 30 minutes', 60: 'Every hour', 0: 'Don’t repeat' };
 
+// Once today's top 3 are done, no more reminders about them until the day ends.
+function topDoneUntil() {
+  const top = L.dayItems(state, today).slice(0, L.TOP);
+  return top.length && top.every((t) => t.doneThatDay) ? L.nextDayStart(new Date(), dayEnd()).getTime() : 0;
+}
+
 // If tomorrow's list is written, tonight's reminders aren't needed until the day ends.
 const plannedUntil = () =>
   L.plannedNight(state, today) ? L.nextDayStart(new Date(), dayEnd()).getTime() : 0;
@@ -545,12 +682,20 @@ function remindersBlock() {
 
 function reminderSettings(s) {
   const busy = reminderBusy ? ' disabled' : '';
-  let status = '<p class="quiet">Get reminded each evening until tomorrow’s list is written.</p>';
-  if (s.on && s.repeat) {
-    status = `<p>You’ll get a reminder at ${formatTime(s.time)}, then ${repeatLabels[s.repeat].toLowerCase()} until tomorrow’s list is written or your day ends at ${dayEndText()}.</p>`;
-  } else if (s.on) {
-    status = `<p>You’ll get one reminder at ${formatTime(s.time)} each evening, unless tomorrow’s list is already written.</p>`;
+  let status =
+    '<p class="quiet">Get reminded about today’s top 3 until they’re done, and to plan tomorrow each evening until it’s written.</p>';
+  if (s.on) {
+    const day = s.taskTime
+      ? `From ${formatTime(s.taskTime)}, you’ll get reminders about today’s top 3, every few hours at first and more often toward evening, until they’re done. `
+      : '';
+    const evening = s.repeat
+      ? `At ${formatTime(s.time)}, they switch to planning tomorrow, then come ${repeatLabels[s.repeat].toLowerCase()} until it’s written or your day ends at ${dayEndText()}.`
+      : `At ${formatTime(s.time)}, you’ll get one reminder to plan tomorrow, unless it’s already written.`;
+    status = `<p>${day}${evening}</p>`;
   }
+  const taskOptions = R.TASK_TIME_CHOICES.map(
+    (time) => `<option value="${time}"${time === s.taskTime ? ' selected' : ''}>${time ? formatTime(time) : 'Off'}</option>`,
+  ).join('');
   const repeatOptions = R.REPEAT_CHOICES.map(
     (minutes) => `<option value="${minutes}"${minutes === s.repeat ? ' selected' : ''}>${repeatLabels[minutes]}</option>`,
   ).join('');
@@ -566,7 +711,11 @@ function reminderSettings(s) {
     ${status}
     <div class="settings">
       <div class="setting">
-        <label for="reminder-time">Remind me at</label>
+        <label for="reminder-task-time">Today’s top 3, from</label>
+        <select id="reminder-task-time" class="setting-input"${busy}>${taskOptions}</select>
+      </div>
+      <div class="setting">
+        <label for="reminder-time">Plan tomorrow at</label>
         <input type="time" id="reminder-time" class="setting-input" value="${esc(s.time)}" required${busy}>
       </div>
       <div class="setting">
@@ -575,7 +724,7 @@ function reminderSettings(s) {
       </div>
     </div>
     ${actions}
-    <p class="fine">To send reminders, a small server stores this device’s notification address, your reminder settings and time zone, and whether tomorrow’s list is written. It never sees your tasks.</p>`;
+    <p class="fine">To send reminders, a small server stores this device’s notification address, your reminder settings and time zone, and when you’re busy or done for the day. It never sees your tasks: your phone fills them into the notifications itself.</p>`;
 }
 
 // Runs a reminder change. `action` starts right away, inside the tap, because iPhone only
@@ -623,6 +772,50 @@ function changeReminder(changes, message) {
   runReminder(() => R.update(changes), () => message);
 }
 
+function gameBlock() {
+  const g = game();
+  const stats = L.gameStats(state, today, dayEnd());
+  const active = currentTheme(g.level);
+  const themes = L.THEMES.map((theme) => {
+    const locked = theme.level > g.level;
+    const note = locked ? `Level ${theme.level}` : theme.id === active ? 'In use' : '';
+    return `
+      <button class="theme-option" data-action="theme" data-theme="${theme.id}" aria-pressed="${theme.id === active}"${locked ? ' disabled' : ''}>
+        <span class="swatch swatch-${theme.id}" aria-hidden="true"></span>
+        <span class="theme-name">${theme.name}</span>
+        <span class="theme-note">${note}</span>
+      </button>`;
+  }).join('');
+  return `
+    <section class="block" aria-labelledby="level-title">
+      <h2 class="section-title" id="level-title">Level ${g.level}</h2>
+      <div class="level-bar big" role="progressbar" aria-label="XP toward level ${g.level + 1}"
+        aria-valuemin="0" aria-valuemax="${g.next - g.start}" aria-valuenow="${g.xp - g.start}">
+        <span style="width: ${levelPercent(g)}%"></span>
+      </div>
+      <p class="level-caption"><span>${g.xp - g.start} of ${g.next - g.start} XP</span><span>${g.next - g.xp} to level ${g.level + 1}</span></p>
+      <dl class="stats">
+        <div><dt>Days won in a row</dt><dd>${stats.winStreak}</dd></div>
+        <div><dt>Days won, last 30 days</dt><dd>${stats.winsLast30}</dd></div>
+        <div><dt>Bosses beaten</dt><dd>${stats.bosses}</dd></div>
+        <div><dt>Total XP</dt><dd>${stats.xp}</dd></div>
+      </dl>
+      <h3 class="subsection-title">Themes</h3>
+      <div class="themes">${themes}</div>
+      <p class="fine">How XP works: #1 is worth 50, #2 30, #3 20 and the rest 10. Finishing before noon adds half again, and before 5pm a quarter. A boss (a task on its third day) is worth 50 more. Winning the day (#1–#3 done) adds 50, and writing tomorrow’s list adds 10.</p>
+    </section>`;
+}
+
+// The service worker's copy of today's and tomorrow's lists, for reminders that name the task.
+function mirrorData() {
+  const lists = {};
+  for (const date of [today, tomorrow()]) {
+    const items = L.dayItems(state, date);
+    if (items.length) lists[date] = items.map((t) => ({ text: t.text, done: t.doneThatDay }));
+  }
+  return { dayStartHour: dayEnd(), lists };
+}
+
 async function exportBackup() {
   const name = `ivylee-backup-${today}.json`;
   const file = new File([JSON.stringify(state, null, 2)], name, { type: 'application/json' });
@@ -660,7 +853,7 @@ async function restoreBackup(file) {
   persist();
   refreshDay();
   render();
-  R.syncPlanned();
+  R.syncStatus();
   showToast('Backup restored.');
 }
 
@@ -728,8 +921,9 @@ app.addEventListener('click', (event) => {
     case 'reminders-on': {
       const time = app.querySelector('#reminder-time')?.value || R.getSettings().time;
       const repeat = Number(app.querySelector('#reminder-repeat')?.value ?? R.getSettings().repeat);
+      const taskTime = app.querySelector('#reminder-task-time')?.value ?? R.getSettings().taskTime;
       runReminder(
-        () => R.turnOn(time, repeat),
+        () => R.turnOn(time, repeat, taskTime),
         () => `Reminders are on for ${formatTime(R.getSettings().time)}.`,
       );
       break;
@@ -739,6 +933,23 @@ app.addEventListener('click', (event) => {
       break;
     case 'reminders-off':
       runReminder(() => R.turnOff(), () => 'Reminders are off.');
+      break;
+    case 'snooze': {
+      const until = Number(el.dataset.until);
+      R.snooze(until);
+      render();
+      showToast(`Reminders paused until ${clock(until)}.`);
+      break;
+    }
+    case 'resume':
+      R.snooze(0);
+      render();
+      showToast('Reminders are back on.');
+      break;
+    case 'theme':
+      state.theme = el.dataset.theme;
+      persist();
+      render();
       break;
   }
 });
@@ -761,6 +972,11 @@ app.addEventListener('change', (event) => {
       { repeat },
       repeat ? `Reminders will repeat ${repeatLabels[repeat].toLowerCase()}.` : 'You’ll get one reminder each evening.',
     );
+  } else if (id === 'reminder-task-time') {
+    changeReminder(
+      { taskTime: value },
+      value ? `Reminders about today’s top 3 start at ${formatTime(value)}.` : 'No more reminders about today’s tasks.',
+    );
   } else if (id === 'day-end') {
     setDayEnd(Number(value));
   }
@@ -775,7 +991,7 @@ function setDayEnd(hour) {
   showToast(`Your day now ends at ${dayEndText()}.`);
   // Repeats stop at the end of the day, so the reminder server needs the new time too.
   R.check()
-    .then(() => R.syncPlanned())
+    .then(() => R.syncStatus())
     .catch(() => {});
 }
 
@@ -831,7 +1047,7 @@ function checkClock({ returning = false } = {}) {
   const eveningChanged = isEvening() !== wasEvening;
   wasEvening = isEvening();
   if (today !== before || (view !== 'plan' && (returning || eveningChanged))) render();
-  if (today !== before || returning) R.syncPlanned();
+  if (today !== before || returning) R.syncStatus();
   if (returning) R.clearShown();
 }
 document.addEventListener('visibilitychange', () => checkClock({ returning: true }));
@@ -839,8 +1055,9 @@ setInterval(checkClock, 60_000);
 
 // ---------- Start ----------
 
-R.init({ until: plannedUntil, dayEndHour: dayEnd });
+R.init({ until: plannedUntil, topDone: topDoneUntil, dayEndHour: dayEnd });
 refreshDay();
+R.mirror(mirrorData());
 
 // Tapping a reminder opens the app at ?view=plan.
 const opened = new URLSearchParams(location.search).get('view');
@@ -855,9 +1072,13 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
   // A reminder tapped while the app is already open.
   navigator.serviceWorker.addEventListener('message', (event) => {
-    if (event.data?.type !== 'open' || event.data.view !== 'plan' || !state.welcomed) return;
+    if (event.data?.type !== 'open' || !state.welcomed) return;
     refreshDay();
-    if (view !== 'plan' || planDate !== tomorrow()) go('plan', { date: tomorrow() });
+    if (event.data.view === 'plan') {
+      if (view !== 'plan' || planDate !== tomorrow()) go('plan', { date: tomorrow() });
+    } else if (view !== 'today') {
+      go('today');
+    }
   });
 }
 
@@ -866,7 +1087,7 @@ if (R.available && R.supported) {
   R.check()
     .then((turnedOff) => {
       if (turnedOff && view === 'progress') render();
-      return R.syncPlanned();
+      return R.syncStatus();
     })
     .catch(() => {});
 }

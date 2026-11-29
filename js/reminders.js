@@ -5,7 +5,21 @@ import { REMINDER_SERVER } from './config.js';
 
 const KEY = 'ivylee:reminders';
 export const REPEAT_CHOICES = [15, 30, 60, 0]; // minutes; 0 means just once
-const DEFAULTS = { on: false, time: '21:00', repeat: 30, endpoint: null, sentSkipUntil: 0, sentConfig: null };
+// When reminders about today's tasks start; '' means off.
+export const TASK_TIME_CHOICES = ['', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00'];
+const DEFAULTS = {
+  on: false,
+  time: '21:00',
+  repeat: 30,
+  taskTime: '09:00',
+  snoozeUntil: 0,
+  endpoint: null,
+  sentSkipUntil: 0,
+  sentTaskQuiet: 0,
+  sentConfig: null,
+};
+const MIRROR_CACHE = 'ivylee-data';
+const MIRROR_URL = './__tasks.json';
 
 export const available = !!REMINDER_SERVER;
 export const supported =
@@ -13,6 +27,7 @@ export const supported =
 
 let settings = read();
 let plannedUntil = () => 0;
+let topDoneUntil = () => 0;
 let dayEnd = () => 4;
 
 export class ReminderError extends Error {
@@ -23,9 +38,11 @@ export class ReminderError extends Error {
 }
 
 // `until()` returns when tonight ends if tomorrow's list is written, else 0.
+// `topDone()` returns when today ends if today's top 3 are done, else 0.
 // `dayEndHour()` returns the hour the person's day ends, which is when repeats stop.
-export function init({ until, dayEndHour }) {
+export function init({ until, topDone, dayEndHour }) {
   plannedUntil = until;
+  topDoneUntil = topDone;
   dayEnd = dayEndHour;
 }
 
@@ -41,6 +58,7 @@ function read() {
   }
   const merged = { ...DEFAULTS, ...saved };
   if (!REPEAT_CHOICES.includes(merged.repeat)) merged.repeat = DEFAULTS.repeat;
+  if (!TASK_TIME_CHOICES.includes(merged.taskTime)) merged.taskTime = DEFAULTS.taskTime;
   return merged;
 }
 
@@ -54,7 +72,11 @@ function write() {
 
 const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 // Everything the server schedules by. When any of it changes, the server needs an update.
-const configKey = () => JSON.stringify([settings.time, settings.repeat, dayEnd(), timeZone()]);
+const configKey = () =>
+  JSON.stringify([settings.time, settings.repeat, settings.taskTime, dayEnd(), timeZone()]);
+// No task reminders while busy, or once today's top 3 are done.
+const taskQuiet = () => Math.max(settings.snoozeUntil > Date.now() ? settings.snoozeUntil : 0, topDoneUntil());
+const live = (until) => (until > Date.now() ? until : 0);
 
 async function call(path, body) {
   let response;
@@ -95,6 +117,7 @@ async function currentSubscription() {
 
 async function register(subscription) {
   const skip = plannedUntil();
+  const quiet = taskQuiet();
   const config = configKey();
   await call('/subscribe', {
     subscription: subscription.toJSON(),
@@ -102,10 +125,13 @@ async function register(subscription) {
     timeZone: timeZone(),
     repeatMinutes: settings.repeat,
     dayEnd: dayEnd(),
+    taskTime: settings.taskTime,
     skipUntil: skip,
+    taskQuietUntil: quiet,
   });
   settings.endpoint = subscription.endpoint;
   settings.sentSkipUntil = skip;
+  settings.sentTaskQuiet = quiet;
   settings.sentConfig = config;
 }
 
@@ -113,13 +139,14 @@ function markOff() {
   settings.on = false;
   settings.endpoint = null;
   settings.sentSkipUntil = 0;
+  settings.sentTaskQuiet = 0;
   settings.sentConfig = null;
   write();
 }
 
 // Call this straight from a tap, with no waiting before it: iPhone only asks for
 // permission in direct response to a tap.
-export async function turnOn(time, repeat) {
+export async function turnOn(time, repeat, taskTime) {
   const answer = await Notification.requestPermission();
   if (answer !== 'granted') throw new ReminderError(answer === 'denied' ? 'denied' : 'dismissed');
 
@@ -137,6 +164,7 @@ export async function turnOn(time, repeat) {
 
   settings.time = time;
   settings.repeat = repeat;
+  settings.taskTime = taskTime;
   await register(subscription);
   settings.on = true;
   write();
@@ -191,22 +219,60 @@ export async function sendTest() {
   }
 }
 
-// Tells the server whether tomorrow's list is written, so tonight's reminders stop.
-// Only sends something when the answer changed. Failures are retried next time.
-export async function syncPlanned() {
+// Tells the server what only the app knows: whether tomorrow's list is written (no more
+// evening reminders tonight), and whether today's top 3 are done or you're busy (no task
+// reminders until then). Only sends something when that changed. Failures retry next time.
+let syncing = null;
+let syncAgain = false;
+export function syncStatus() {
+  if (syncing) {
+    syncAgain = true;
+    return syncing;
+  }
+  syncing = sendStatus().finally(() => {
+    syncing = null;
+    if (syncAgain) {
+      syncAgain = false;
+      syncStatus();
+    }
+  });
+  return syncing;
+}
+
+async function sendStatus() {
   if (!settings.on) return;
-  const want = plannedUntil();
-  const sent = settings.sentSkipUntil > Date.now() ? settings.sentSkipUntil : 0;
-  if (want === sent) return;
+  const skip = plannedUntil();
+  const quiet = taskQuiet();
+  if (skip === live(settings.sentSkipUntil) && quiet === live(settings.sentTaskQuiet)) return;
   try {
-    await call('/planned', { endpoint: settings.endpoint, skipUntil: want });
-    settings.sentSkipUntil = want;
+    await call('/planned', { endpoint: settings.endpoint, skipUntil: skip, taskQuietUntil: quiet });
+    settings.sentSkipUntil = skip;
+    settings.sentTaskQuiet = quiet;
     write();
   } catch (error) {
     if (error.code !== 'not-subscribed') return;
     const subscription = await currentSubscription();
     if (!subscription) return markOff();
     await register(subscription).then(write, () => {});
+  }
+}
+
+// Busy: no task reminders until `until` (0 to start them again). One comes right when it ends.
+export function snooze(until) {
+  settings.snoozeUntil = until;
+  write();
+  return syncStatus();
+}
+
+// A copy of today's and tomorrow's lists for the service worker, which can't read the app's
+// storage. It's how a reminder shows the actual task without the server ever seeing it.
+export async function mirror(data) {
+  if (!('caches' in window)) return;
+  try {
+    const cache = await caches.open(MIRROR_CACHE);
+    await cache.put(MIRROR_URL, new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } }));
+  } catch {
+    // Reminders fall back to a general message.
   }
 }
 

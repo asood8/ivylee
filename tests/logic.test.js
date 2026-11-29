@@ -20,6 +20,17 @@ import {
   topTaskStats,
   totalDone,
   isValidState,
+  plannedNight,
+  dayXp,
+  totalXp,
+  levelFor,
+  isWin,
+  topLeft,
+  winStreak,
+  isBoss,
+  gameStats,
+  recentPace,
+  unlockedThemes,
 } from '../js/logic.js';
 
 let counter = 0;
@@ -244,4 +255,103 @@ test('backups are checked before restoring', () => {
   assert.equal(isValidState({ version: 1, tasks: {}, plans: { x: { ids: 'nope' } } }), false);
   assert.equal(isValidState(null), false);
   assert.equal(isValidState({ version: 2, tasks: {}, plans: {} }), false);
+});
+
+// ---------- Game ----------
+
+const at = (day, hour) => new Date(2026, 10, day, hour, 0).getTime(); // Nov <day>, 2026, local time
+
+test('XP rewards rank, finishing early, and winning the day', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-26', texts('one', 'two', 'three', 'four'), makeId);
+  const [a, b, c] = state.plans['2026-11-27'].ids;
+  completeTask(state, a, '2026-11-27', at(27, 10)); // #1 before noon: 50 × 1.5
+  completeTask(state, b, '2026-11-27', at(27, 15)); // #2 before 5pm: 30 × 1.25
+  assert.equal(isWin(state, '2026-11-27'), false);
+  assert.equal(topLeft(state, '2026-11-27'), 1);
+  completeTask(state, c, '2026-11-27', at(27, 20)); // #3 in the evening: 20
+  assert.equal(isWin(state, '2026-11-27'), true);
+  assert.equal(topLeft(state, '2026-11-27'), 0);
+  assert.equal(dayXp(state, '2026-11-27'), 75 + 38 + 20 + 50);
+  assert.equal(dayXp(state, '2026-11-26'), 10, 'writing the list the night before');
+  assert.equal(totalXp(state, '2026-11-27'), 193);
+
+  undoTask(state, c);
+  assert.equal(isWin(state, '2026-11-27'), false);
+  assert.equal(totalXp(state, '2026-11-27'), 10 + 75 + 38, 'undo takes the XP back');
+});
+
+test('finishing after midnight earns no early bonus', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-27', texts('late'), makeId);
+  completeTask(state, state.plans['2026-11-27'].ids[0], '2026-11-27', at(28, 1));
+  assert.equal(dayXp(state, '2026-11-27'), 50);
+});
+
+test('XP uses the rank a task had when it was finished', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-27', texts('one', 'two'), makeId);
+  const [, b] = state.plans['2026-11-27'].ids;
+  completeTask(state, b, '2026-11-27', at(27, 20)); // finished while it was #2
+  // Editing the list moves finished tasks to the top, but it was still a #2.
+  savePlan(state, '2026-11-27', '2026-11-27', planDraft(state, '2026-11-27').open, makeId);
+  assert.equal(state.plans['2026-11-27'].ids[0], b);
+  assert.equal(dayXp(state, '2026-11-27'), 30);
+});
+
+test('a task on its third list is a boss worth 50 extra', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-25', '2026-11-25', texts('big thing'), makeId);
+  const id = state.plans['2026-11-25'].ids[0];
+  rollOver(state, '2026-11-26');
+  rollOver(state, '2026-11-27');
+  assert.equal(isBoss(state, id, '2026-11-26'), false);
+  assert.equal(isBoss(state, id, '2026-11-27'), true);
+  completeTask(state, id, '2026-11-27', at(27, 20));
+  assert.equal(dayXp(state, '2026-11-27'), 50 + 50);
+  assert.equal(gameStats(state, '2026-11-27').bosses, 1);
+});
+
+test('a list needs three tasks to win', () => {
+  const state = emptyState();
+  savePlan(state, '2026-11-27', '2026-11-27', texts('one', 'two'), makeId);
+  for (const id of state.plans['2026-11-27'].ids) completeTask(state, id, '2026-11-27', at(27, 20));
+  assert.equal(isWin(state, '2026-11-27'), false);
+});
+
+test('levels get further apart', () => {
+  assert.deepEqual(levelFor(0), { level: 1, start: 0, next: 100 });
+  assert.equal(levelFor(99).level, 1);
+  assert.equal(levelFor(100).level, 2);
+  assert.equal(levelFor(300).level, 3);
+  assert.deepEqual(levelFor(1000), { level: 5, start: 1000, next: 1500 });
+  assert.deepEqual(unlockedThemes(5).map((t) => t.id), ['card', 'forest', 'graphite']);
+});
+
+test('the win streak skips days without a list and waits for today', () => {
+  const state = emptyState();
+  const win = (date) => {
+    savePlan(state, date, addDays(date, -1), texts('a', 'b', 'c'), makeId);
+    for (const id of state.plans[date].ids) completeTask(state, id, date, at(27, 20));
+  };
+  savePlan(state, '2026-11-23', '2026-11-22', texts('a', 'b', 'c'), makeId); // a list, not won
+  win('2026-11-24');
+  win('2026-11-25');
+  // Nov 26: no list, a rest day.
+  win('2026-11-27');
+  savePlan(state, '2026-11-28', '2026-11-27', texts('a', 'b', 'c'), makeId); // today, still going
+  assert.equal(winStreak(state, '2026-11-28'), 3);
+  for (const id of state.plans['2026-11-28'].ids) completeTask(state, id, '2026-11-28', at(28, 20));
+  assert.equal(winStreak(state, '2026-11-28'), 4);
+  assert.equal(gameStats(state, '2026-11-28').winsLast30, 4);
+});
+
+test('recent pace averages finished tasks on days with a list', () => {
+  const state = emptyState();
+  assert.equal(recentPace(state, '2026-11-28'), null);
+  savePlan(state, '2026-11-26', '2026-11-25', texts('a', 'b', 'c'), makeId);
+  savePlan(state, '2026-11-27', '2026-11-26', texts('d', 'e', 'f'), makeId);
+  completeTask(state, state.plans['2026-11-26'].ids[0], '2026-11-26', at(26, 20));
+  for (const id of state.plans['2026-11-27'].ids) completeTask(state, id, '2026-11-27', at(27, 20));
+  assert.equal(recentPace(state, '2026-11-28'), 2);
 });

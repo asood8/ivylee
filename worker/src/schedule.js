@@ -62,6 +62,49 @@ export function nextReminder(time, timeZone, after = Date.now()) {
   throw new Error(`No upcoming ${time} in ${timeZone}`);
 }
 
+// ---------- Reminders about today's tasks ----------
+//
+// From the start time (say 9am) until the evening "plan tomorrow" reminder: every 3 hours,
+// then hourly for the last 6 hours, then every 30 minutes for the last 3. They stop for
+// the day when the app reports the top 3 done, and pause while the person is busy.
+
+const HOUR = 60 * 60 * 1000;
+
+function taskSlots(start, end) {
+  const hourly = Math.max(start, end - 6 * HOUR);
+  const halfHourly = Math.max(start, end - 3 * HOUR);
+  const slots = [];
+  for (let t = start; t < hourly; t += 3 * HOUR) slots.push(t);
+  for (let t = hourly; t < halfHourly; t += HOUR) slots.push(t);
+  for (let t = halfHourly; t < end; t += HOUR / 2) slots.push(t);
+  return slots;
+}
+
+// The next task reminder after `after`, or 0 if task reminders are off. A pause that ends
+// during the day brings a reminder right when it ends.
+export function nextTaskReminder(row, after) {
+  if (!row.task_time) return 0;
+  const [hour, minute] = row.task_time.split(':').map(Number);
+  const quiet = row.task_quiet_until ?? 0;
+  const today = wallClock(after, row.time_zone);
+  let best = Infinity;
+  for (let days = -1; days <= 2; days++) {
+    const start = instantOf(today.year, today.month, today.day + days, hour, minute, row.time_zone);
+    const end = nextReminder(row.time, row.time_zone, start);
+    if (quiet > after && quiet >= start && quiet < end) best = Math.min(best, quiet);
+    const slot = taskSlots(start, end).find((t) => t > after && t >= quiet);
+    if (slot) best = Math.min(best, slot);
+  }
+  return best === Infinity ? 0 : best;
+}
+
+// How pressing a task reminder at `at` should sound: 1 early on, 2 in the last 6 hours
+// before the evening reminder, 3 in the last 3.
+export function taskPhase(row, at) {
+  const left = nextReminder(row.time, row.time_zone, at) - at;
+  return left > 6 * HOUR ? 1 : left > 3 * HOUR ? 2 : 3;
+}
+
 export const TOO_LATE_MS = 2 * 60 * 60 * 1000; // a reminder this overdue is skipped, not sent late
 const MAX_NIGHT_MS = 6 * 60 * 60 * 1000; // repeats never run longer than this
 

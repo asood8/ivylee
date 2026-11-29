@@ -1,31 +1,34 @@
 # Reminder server
 
-A small [Cloudflare Worker](https://developers.cloudflare.com/workers/) that sends Ivy Lee's evening reminders as web push notifications. It fits comfortably in Cloudflare's free plan.
+A small [Cloudflare Worker](https://developers.cloudflare.com/workers/) that sends Ivy Lee's reminders as web push notifications: during the day about today's top 3, and in the evening to plan tomorrow. It fits comfortably in Cloudflare's free plan.
 
 ## What it stores
 
 One row per device with reminders turned on:
 
 - the device's push address and encryption keys
-- the reminder time, time zone, how often it repeats, and when the person's day ends
-- how long to stay quiet because tomorrow's list is already written
+- the reminder times, time zone, how often evening reminders repeat, and when the person's day ends
+- how long to stay quiet: tomorrow's list is already written, today's top 3 are done, or the person is busy
 
 No tasks, names or email addresses.
 
 ## How it works
 
-1. The app subscribes through the browser's Push API and sends the subscription, time and time zone to `POST /subscribe`.
+1. The app subscribes through the browser's Push API and sends the subscription, reminder times and time zone to `POST /subscribe`.
 2. Every 5 minutes a cron trigger finds the reminders that are due.
-3. After the first reminder of the night, repeats (every 15, 30 or 60 minutes) follow until the app reports that tomorrow's list is written, or until the person's day ends (at most 6 hours). The one before the day ends is labeled the last.
-4. Each message is encrypted for its device ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)) and signed with this server's VAPID key ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). This uses only Web Crypto, with no dependencies.
-5. When a push service reports a device as gone (404 or 410), the device is removed. It's also removed after three refused sends in a row.
-6. A reminder more than two hours late, for example after an outage, is skipped rather than sent at the wrong time.
+3. **During the day,** reminders about today's top 3 start at the chosen time. They come every 3 hours, then hourly for the 6 hours before the evening reminder, then every 30 minutes for the last 3. They stop when the app reports the top 3 done. A pause ("busy for an hour") holds them until it ends, and one comes right then.
+   - These messages only say how pressing they are (`{ kind: 'task', phase }`).
+   - The phone's service worker fills in the actual task from the app's own copy of the list, so task names never pass through the server.
+4. **In the evening,** after the first "plan tomorrow" reminder, repeats (every 15, 30 or 60 minutes) follow until the app reports that tomorrow's list is written, or until the person's day ends (at most 6 hours). The one before the day ends is labeled the last.
+5. Each message is encrypted for its device ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)) and signed with this server's VAPID key ([RFC 8292](https://www.rfc-editor.org/rfc/rfc8292)). This uses only Web Crypto, with no dependencies.
+6. When a push service reports a device as gone (404 or 410), the device is removed. It's also removed after three refused sends in a row.
+7. A reminder more than two hours late, for example after an outage, is skipped rather than sent at the wrong time.
 
 | Route | What it does |
 | --- | --- |
 | `GET /config` | The public key the app subscribes with |
-| `POST /subscribe` | Saves or updates a device: `{ subscription, time, timeZone, repeatMinutes, dayEnd, skipUntil }` |
-| `POST /planned` | `{ endpoint, skipUntil }`: no reminders until then; `0` stops skipping |
+| `POST /subscribe` | Saves or updates a device: `{ subscription, time, timeZone, repeatMinutes, dayEnd, taskTime, skipUntil, taskQuietUntil }`. `taskTime` is `''` to turn off daytime reminders. |
+| `POST /planned` | `{ endpoint, skipUntil, taskQuietUntil }`: no evening or daytime reminders until then. Either can be left out, and `0` clears it. |
 | `POST /unsubscribe` | `{ endpoint }` |
 | `POST /test` | `{ endpoint }`: sends a test reminder now, at most once every 30 seconds |
 
@@ -40,7 +43,7 @@ Two checks apply to every `POST`:
 | --- | --- |
 | `src/index.js` | Routes, the cron job and input checks |
 | `src/webpush.js` | Message encryption and VAPID signing |
-| `src/schedule.js` | When each reminder is due: the next one in a time zone (across daylight saving changes), and tonight's repeats |
+| `src/schedule.js` | When each reminder is due: the next one in a time zone (across daylight saving changes), tonight's repeats, and the daytime schedule |
 | `migrations/` | The database table |
 | `scripts/make-vapid-key.mjs` | Makes the signing key |
 | `test/` | Tests, including the RFC 8291 worked example. Run `npm test` from the repo root. |
