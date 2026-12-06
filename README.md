@@ -31,16 +31,18 @@ ivylee is a web app you add to your phone's home screen, built to turn the metho
 
 What works now:
 
-- **Quick planning.** Tonight's list for tomorrow starts with today's unfinished tasks. Add up to six and move them up or down to rank them.
+- **Three is a full day.** The planner shows three slots. Bonus tasks, up to six in all, are there only if there's really time, and they're shown apart from the top 3. Move tasks up or down to rank them.
+- **Leftovers don't pile up.** Tomorrow's list starts with today's top 3 unfinished tasks. Other leftovers are offered to add back, and the rest go to Later.
+- **Later.** A list of things to do someday, not necessarily tomorrow, like Google Tasks. Pull them into a day's list when you plan, or check them off directly.
 - **Focus screen.** Your current task is shown big, with its rank. The rest of the list sits underneath.
 - **Satisfying check-offs.** Finishing a task crosses it out and rolls the number to the next one. Finishing #1 gets its own message. Mis-tapped? Undo.
 - **Out of order is fine.** Did #4 before #2? Swipe it right in the list, or tap it, to mark it done.
-- **Automatic carry-over.** If you skip a night, yesterday's unfinished tasks become today's list.
+- **Automatic carry-over.** If you skip a night, yesterday's top 3 unfinished tasks become today's list, and the rest go to Later.
 - **A forgiving streak.** The streak counts the nights you wrote the next day's list, which is always in your control. Two streak freezes a month cover forgotten nights, so one slip doesn't reset months of progress.
 - **Progress heatmap.** One square per day for the last 15 weeks, like GitHub's contribution graph.
 - **A game you can win every day.**
   - Finished tasks earn XP: more for #1, and more for finishing early.
-  - Finishing #1–#3 wins the day, and wins build a streak.
+  - Finishing #1–#3 wins the day, and wins build a streak. Finishing your whole list earns a bonus too, so a short list you finish beats a long one you don't.
   - A task stuck on the list for three days becomes a boss, worth extra.
   - Leveling up unlocks color themes. Levels never go down.
 - **Reminders about today's top 3.** They start at a time you pick, come every few hours at first, and come more often toward evening, until #1–#3 are done. Busy? Pause them for an hour, for three hours, or until evening.
@@ -59,6 +61,7 @@ Coming next:
 
 ## Design principles
 
+- **Six is a limit, not a target.** Planning more than you can do makes the next day feel behind before it starts, so the app plans for three.
 - **Don't punish missed days.** Missing one day barely affects a habit. Quitting after a missed day does.
 - **Reminders that stop when you act.** Reminders keep coming until the thing is done (today's top 3, or tomorrow's list), then stop. Nothing nags about what you've already done.
 - **No guilt trips.** Encouragement, not shame. Levels never go down, and days without a list don't break the win streak.
@@ -77,6 +80,7 @@ Coming next:
 - [x] Reminders about today's top 3, with pausing
 - [x] XP, levels, winning the day, bosses and unlockable themes
 - [x] A look back at today when planning tomorrow
+- [x] Three-task days with bonus tasks, leftovers that don't pile up, and a Later list
 - [ ] Weekly fresh start, challenges and summary
 
 ## Running it locally

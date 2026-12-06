@@ -4,6 +4,7 @@
 // State shape:
 //   tasks: { [id]: { id, text, created: 'YYYY-MM-DD', done: 'YYYY-MM-DD' | null } }
 //   plans: { [date]: { ids: [taskId, ...] in rank order, plannedOn: 'YYYY-MM-DD', auto?: true } }
+//   later: [taskId, ...], newest first: things to do someday, not on a day's list yet
 // A task can appear on several days' plans when it carries over.
 
 export const MAX_TASKS = 6;
@@ -21,6 +22,7 @@ export function emptyState() {
     welcomed: false,
     installHintDismissed: false,
     dayStartHour: DAY_START_HOUR,
+    later: [],
   };
 }
 
@@ -105,34 +107,41 @@ export function rollOver(state, today) {
       changed = true;
     }
   }
+  if (pruneLater(state, today)) changed = true;
   if (state.plans[today]) return changed;
   const prev = latestPlanBefore(state, today);
-  if (!prev) return false;
-  const ids = unfinishedIds(state, prev).slice(0, MAX_TASKS);
-  if (!ids.length) return false;
-  state.plans[today] = { ids, plannedOn: today, auto: true };
+  if (!prev) return changed;
+  const unfinished = unfinishedIds(state, prev);
+  if (!unfinished.length) return changed;
+  // Only the top 3 come along; a full list of leftovers is how a day starts out behind.
+  state.plans[today] = { ids: unfinished.slice(0, TOP), plannedOn: today, auto: true };
+  for (const id of unfinished.slice(TOP)) addToLater(state, id);
   return true;
 }
 
-// What the planner starts with for a date: the existing list, or else whatever is
-// unfinished on the latest earlier list.
+// What the planner starts with for a date: the existing list, or else the top 3 unfinished
+// tasks from the latest earlier list. Any other unfinished ones are `leftovers`, offered
+// to add back rather than filled in.
 export function planDraft(state, date) {
   if (state.plans[date]) {
     const items = dayItems(state, date);
     return {
       done: items.filter((t) => t.doneThatDay),
       open: items.filter((t) => !t.doneThatDay).map((t) => ({ id: t.id, text: t.text })),
+      leftovers: [],
     };
   }
   const prev = latestPlanBefore(state, date);
-  const open = prev
+  const unfinished = prev
     ? unfinishedIds(state, prev).map((id) => ({ id, text: state.tasks[id].text }))
     : [];
-  return { done: [], open: open.slice(0, MAX_TASKS) };
+  return { done: [], open: unfinished.slice(0, TOP), leftovers: unfinished.slice(TOP) };
 }
 
 // Save a list. `open` is [{ id?, text }] in rank order; tasks already done that day stay first.
-export function savePlan(state, date, today, open, makeId) {
+// `stash` lists leftovers that weren't added back: on a new list, they go to Later.
+// Tasks that make it onto the list leave Later.
+export function savePlan(state, date, today, open, makeId, { stash = [] } = {}) {
   const existing = state.plans[date];
   const ids = dayItems(state, date).filter((t) => t.doneThatDay).map((t) => t.id);
   for (const item of open) {
@@ -147,11 +156,74 @@ export function savePlan(state, date, today, open, makeId) {
       ids.push(id);
     }
   }
+  if (!existing) {
+    for (const id of stash) {
+      if (!ids.includes(id) && state.tasks[id] && !state.tasks[id].done) addToLater(state, id);
+    }
+  }
+  state.later = (state.later ?? []).filter((id) => !ids.includes(id));
   if (!ids.length) {
     delete state.plans[date];
     return;
   }
   state.plans[date] = { ids, plannedOn: existing ? existing.plannedOn : today };
+}
+
+// ---------- Later: things to do someday ----------
+
+function addToLater(state, id) {
+  state.later ??= [];
+  if (!state.later.includes(id)) state.later.unshift(id);
+}
+
+function onFuturePlan(state, id, today) {
+  return Object.entries(state.plans).some(([date, plan]) => date > today && plan.ids.includes(id));
+}
+
+export function addLater(state, text, today, makeId) {
+  const trimmed = text.trim();
+  if (!trimmed) return null;
+  const id = makeId();
+  state.tasks[id] = { id, text: trimmed, created: today, done: null };
+  addToLater(state, id);
+  return id;
+}
+
+// What the Later tab shows: open tasks that aren't on a future list. A leftover moved here
+// tonight still shows while it's on today's list too, in case it gets done before bedtime.
+export function laterTasks(state, today) {
+  return (state.later ?? [])
+    .map((id) => state.tasks[id])
+    .filter((t) => t && !t.done && !onFuturePlan(state, t.id, today));
+}
+
+// Removes a task from Later, and deletes it unless a list still refers to it. Returns what
+// restoreLater needs to undo that.
+export function deleteLater(state, id) {
+  const index = (state.later ?? []).indexOf(id);
+  if (index < 0) return null;
+  state.later.splice(index, 1);
+  const task = state.tasks[id];
+  const onAList = Object.values(state.plans).some((plan) => plan.ids.includes(id));
+  if (!onAList) delete state.tasks[id];
+  return { id, index, task };
+}
+
+export function restoreLater(state, removed) {
+  if (!removed) return;
+  state.tasks[removed.id] ??= removed.task;
+  state.later ??= [];
+  if (!state.later.includes(removed.id)) state.later.splice(removed.index, 0, removed.id);
+}
+
+// Drops tasks finished before today from Later, so the list doesn't grow forever.
+function pruneLater(state, today) {
+  const before = (state.later ?? []).length;
+  state.later = (state.later ?? []).filter((id) => {
+    const task = state.tasks[id];
+    return task && (!task.done || task.done >= today);
+  });
+  return state.later.length !== before;
 }
 
 // Records when and at what rank a task was finished; the game scores both.
@@ -283,6 +355,7 @@ export const BOSS_DAYS = 3; // a task on its third list (or later) is a boss
 const RANK_XP = [50, 30, 20, 10, 10, 10];
 const BOSS_XP = 50;
 const WIN_XP = 50;
+const CLEAR_XP = 25;
 const PLAN_XP = 10;
 
 // Color themes, unlocked by level.
@@ -322,6 +395,13 @@ export function isWin(state, date) {
   return items.length >= TOP && items.slice(0, TOP).every((t) => t.doneThatDay);
 }
 
+// Every task on the list done, on a list of three or more. Worth a bonus, so a short list
+// that gets finished beats a long one that doesn't.
+export function isCleared(state, date) {
+  const items = dayItems(state, date);
+  return items.length >= TOP && items.every((t) => t.doneThatDay);
+}
+
 // How many of today's top 3 are still open.
 export function topLeft(state, date) {
   return dayItems(state, date)
@@ -336,6 +416,7 @@ export function dayXp(state, date, startHour = DAY_START_HOUR) {
     if (task.doneThatDay) xp += taskXp(state, task, date, startHour);
   }
   if (isWin(state, date)) xp += WIN_XP;
+  if (isCleared(state, date)) xp += CLEAR_XP;
   if (plannedNight(state, date)) xp += PLAN_XP;
   return xp;
 }
@@ -393,6 +474,7 @@ export function isValidState(data) {
     data.version === 1 &&
     typeof data.tasks === 'object' &&
     typeof data.plans === 'object' &&
-    Object.values(data.plans).every((p) => p && Array.isArray(p.ids) && typeof p.plannedOn === 'string')
+    Object.values(data.plans).every((p) => p && Array.isArray(p.ids) && typeof p.plannedOn === 'string') &&
+    (data.later === undefined || Array.isArray(data.later))
   );
 }

@@ -31,6 +31,11 @@ import {
   gameStats,
   recentPace,
   unlockedThemes,
+  isCleared,
+  addLater,
+  laterTasks,
+  deleteLater,
+  restoreLater,
 } from '../js/logic.js';
 
 let counter = 0;
@@ -354,4 +359,77 @@ test('recent pace averages finished tasks on days with a list', () => {
   completeTask(state, state.plans['2026-11-26'].ids[0], '2026-11-26', at(26, 20));
   for (const id of state.plans['2026-11-27'].ids) completeTask(state, id, '2026-11-27', at(27, 20));
   assert.equal(recentPace(state, '2026-11-28'), 2);
+});
+
+// ---------- Smaller lists and Later ----------
+
+test('a skipped night carries over only the top 3; the rest go to Later', () => {
+  const state = emptyState();
+  savePlan(state, '2026-12-04', '2026-12-03', texts('a', 'b', 'c', 'd', 'e'), makeId);
+  assert.equal(rollOver(state, '2026-12-05'), true);
+  assert.deepEqual(dayItems(state, '2026-12-05').map((t) => t.text), ['a', 'b', 'c']);
+  assert.deepEqual(laterTasks(state, '2026-12-05').map((t) => t.text), ['e', 'd']);
+});
+
+test('tomorrow starts with three leftovers, and the others are offered', () => {
+  const state = emptyState();
+  savePlan(state, '2026-12-05', '2026-12-04', texts('a', 'b', 'c', 'd', 'e'), makeId);
+  const draft = planDraft(state, '2026-12-06');
+  assert.deepEqual(draft.open.map((t) => t.text), ['a', 'b', 'c']);
+  assert.deepEqual(draft.leftovers.map((t) => t.text), ['d', 'e']);
+
+  // Add "d" back, leave "e": "e" goes to Later, but only shows there once today is over.
+  const [d, e] = draft.leftovers;
+  savePlan(state, '2026-12-06', '2026-12-05', [...draft.open, d], makeId, { stash: [e.id] });
+  assert.deepEqual(dayItems(state, '2026-12-06').map((t) => t.text), ['a', 'b', 'c', 'd']);
+  assert.deepEqual(laterTasks(state, '2026-12-05').map((t) => t.text), ['e'], 'shows tonight, while still on today’s list');
+  assert.deepEqual(laterTasks(state, '2026-12-06').map((t) => t.text), ['e']);
+  assert.deepEqual(laterTasks(state, '2026-12-04'), [], 'hidden while it’s on a list still to come');
+
+  // Editing that list again doesn't stash anything twice.
+  deleteLater(state, e.id);
+  savePlan(state, '2026-12-06', '2026-12-05', planDraft(state, '2026-12-06').open, makeId, { stash: [e.id] });
+  assert.deepEqual(laterTasks(state, '2026-12-06'), []);
+});
+
+test('Later tasks leave Later when they go on a list, and come back on undo of a delete', () => {
+  const state = emptyState();
+  const id = addLater(state, '  Renew passport ', '2026-12-05', makeId);
+  addLater(state, 'Call grandma', '2026-12-05', makeId);
+  assert.equal(addLater(state, '   ', '2026-12-05', makeId), null);
+  assert.deepEqual(laterTasks(state, '2026-12-05').map((t) => t.text), ['Call grandma', 'Renew passport']);
+
+  savePlan(state, '2026-12-06', '2026-12-05', [{ id, text: 'Renew passport' }], makeId);
+  assert.deepEqual(laterTasks(state, '2026-12-05').map((t) => t.text), ['Call grandma']);
+
+  const grandma = laterTasks(state, '2026-12-05')[0].id;
+  const removed = deleteLater(state, grandma);
+  assert.equal(state.tasks[grandma], undefined, 'not on any list, so it’s deleted');
+  restoreLater(state, removed);
+  assert.deepEqual(laterTasks(state, '2026-12-05').map((t) => t.text), ['Call grandma']);
+});
+
+test('Later tasks can be done directly, and finished ones clear out the next day', () => {
+  const state = emptyState();
+  const id = addLater(state, 'Return library book', '2026-12-05', makeId);
+  completeTask(state, id, '2026-12-05');
+  assert.deepEqual(laterTasks(state, '2026-12-05'), []);
+  undoTask(state, id);
+  assert.equal(laterTasks(state, '2026-12-05').length, 1, 'undo puts it back');
+  completeTask(state, id, '2026-12-05');
+  rollOver(state, '2026-12-06');
+  assert.deepEqual(state.later, []);
+});
+
+test('clearing the whole list is worth a bonus', () => {
+  const state = emptyState();
+  savePlan(state, '2026-12-05', '2026-12-05', texts('a', 'b', 'c'), makeId);
+  for (const id of state.plans['2026-12-05'].ids) completeTask(state, id, '2026-12-05', at(27, 20));
+  assert.equal(isCleared(state, '2026-12-05'), true);
+  assert.equal(dayXp(state, '2026-12-05'), 50 + 30 + 20 + 50 + 25, 'tasks, win, and cleared');
+
+  savePlan(state, '2026-12-06', '2026-12-06', texts('a', 'b', 'c', 'd'), makeId);
+  const ids = state.plans['2026-12-06'].ids;
+  for (const id of ids.slice(0, 3)) completeTask(state, id, '2026-12-06', at(27, 20));
+  assert.equal(isCleared(state, '2026-12-06'), false, 'a bonus task is still open');
 });

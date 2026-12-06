@@ -506,6 +506,89 @@ a {
   font-size: 14px;
 }
 
+/* Bonus tasks: #4-6, only if there's time. */
+.group-label {
+  margin: 20px 0 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.add-slot {
+  margin: 12px 0 0;
+}
+
+/* Leftovers and Later tasks offered in the planner. */
+.picks {
+  margin-top: 8px;
+}
+
+.picks-note {
+  margin: -4px 0 4px;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.picks-list > li.pick {
+  align-items: center;
+  padding: 8px 0;
+}
+
+.pick .text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pick .chip {
+  font-size: 14px;
+}
+
+/* Later */
+.later-add {
+  display: flex;
+  gap: 10px;
+  margin: 0 0 18px;
+}
+
+.later-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 50px;
+  padding: 10px 14px;
+  border: 1.5px solid var(--rule);
+  border-radius: 10px;
+  background: transparent;
+  font-size: 17px;
+}
+
+.later-input::placeholder {
+  color: var(--ink-soft);
+  opacity: 0.8;
+}
+
+.row-actions {
+  display: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 0 14px;
+}
+
+.swipe-row.open .row-actions {
+  display: flex;
+}
+
+.row-actions .chip {
+  font-size: 14px;
+}
+
+.later-tag {
+  margin-left: 6px;
+  color: var(--ink-soft);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
 .note {
   display: flex;
   align-items: baseline;

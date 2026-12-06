@@ -33,7 +33,7 @@ const LATEST_DAY_END = 6;
 const MESSAGES = {
   first: {
     title: 'Plan tomorrow',
-    body: 'Write down the six most important things to do tomorrow, in order.',
+    body: 'Write down the most important things to do tomorrow, in order. Three is a full day.',
     view: 'plan',
   },
   repeat: {

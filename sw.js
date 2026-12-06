@@ -1,7 +1,7 @@
 // Service worker: lets the app open without a connection.
 // It tries the network first so updates show up right away, and falls back to the saved copy.
 // Change CACHE with every release: a changed service worker is how the app notices an update.
-const CACHE = 'ivylee-v8';
+const CACHE = 'ivylee-v9';
 const DATA_CACHE = 'ivylee-data'; // the app's copy of today's list, for reminders
 const APP_FILES = [
   './',
@@ -85,7 +85,7 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     ready.then((m) =>
       self.registration.showNotification(m.title || 'Plan tomorrow', {
-        body: m.body || 'Write down the six most important things to do tomorrow, in order.',
+        body: m.body || 'Write down the most important things to do tomorrow, in order.',
         icon: './icons/icon-192.png',
         data: { view: m.view === 'today' ? 'today' : 'plan' },
       }),

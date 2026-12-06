@@ -81,6 +81,7 @@ const views = {
   install: installView,
   today: todayView,
   plan: planView,
+  later: laterView,
   progress: progressView,
 };
 
@@ -137,7 +138,7 @@ function welcomeView() {
   }
 
   const steps = [
-    'Each evening, write down the six most important things to do tomorrow.',
+    'Each evening, write down the most important things to do tomorrow. Three is a full day; six at most.',
     'Put them in order of importance.',
     'The next day, work on the first task until it’s done. Then start the second.',
     'Anything you don’t finish moves to the next day’s list.',
@@ -275,7 +276,7 @@ function emptyToday(tomorrowPlanned) {
   return `
     <div class="empty">
       <p class="empty-title">No list for today yet.</p>
-      <p class="quiet">Write down the most important things to do today, in order. Six at most.</p>
+      <p class="quiet">Write down the most important things to do today, in order. Three is a full day.</p>
       <button class="button primary" data-action="edit-today">Write today’s list</button>
     </div>`;
 }
@@ -316,38 +317,40 @@ function finishedBlock(items) {
 }
 
 function restOfList(items, current) {
-  const rows = items
-    .map((task, i) => ({ task, rank: i + 1 }))
-    .filter(({ task }) => task !== current)
-    .map(({ task, rank }) => {
-      if (task.doneThatDay) {
-        return `
-          <li class="is-done">
-            <span class="rank">${rank}</span>
-            <span class="text"><span class="sr-only">Done: </span>${esc(task.text)}</span>
-          </li>`;
-      }
-      // Not done yet: swipe it right, or tap it and then "Mark done", to finish it out of order.
-      const boss = L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : '';
+  const row = ({ task, rank }) => {
+    if (task.doneThatDay) {
       return `
-        <li class="swipe-row" data-id="${esc(task.id)}">
-          <span class="swipe-reveal" aria-hidden="true">${icons.check}Done</span>
-          <div class="swipe-content">
-            <button type="button" class="row-toggle" aria-expanded="false">
-              <span class="rank">${rank}</span><span class="text">${esc(task.text)}${boss}</span>
-            </button>
-            <button type="button" class="row-done" data-action="complete" data-id="${esc(task.id)}">Mark done</button>
-          </div>
+        <li class="is-done">
+          <span class="rank">${rank}</span>
+          <span class="text"><span class="sr-only">Done: </span>${esc(task.text)}</span>
         </li>`;
-    })
-    .join('');
-  if (!rows) return '';
-  const open = items.some((t) => t !== current && !t.doneThatDay);
+    }
+    // Not done yet: swipe it right, or tap it and then "Mark done", to finish it out of order.
+    const boss = L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : '';
+    return `
+      <li class="swipe-row" data-id="${esc(task.id)}">
+        <span class="swipe-reveal" aria-hidden="true">${icons.check}Done</span>
+        <div class="swipe-content">
+          <button type="button" class="row-toggle" aria-expanded="false">
+            <span class="rank">${rank}</span><span class="text">${esc(task.text)}${boss}</span>
+          </button>
+          <button type="button" class="row-done" data-action="complete" data-id="${esc(task.id)}">Mark done</button>
+        </div>
+      </li>`;
+  };
+  const entries = items.map((task, i) => ({ task, rank: i + 1 })).filter(({ task }) => task !== current);
+  const top = entries.filter((e) => e.rank <= L.TOP).map(row).join('');
+  const bonus = entries.filter((e) => e.rank > L.TOP).map(row).join('');
+  if (!top && !bonus) return '';
+  const open = entries.some(({ task }) => !task.doneThatDay);
   const hint =
     open && !state.swipeHintSeen
       ? '<p class="list-hint">Did one out of order? Swipe it right, or tap it, to mark it done.</p>'
       : '';
-  return `<ol class="ruled tasks" aria-label="The rest of today’s list">${rows}</ol>${hint}`;
+  return `
+    ${top ? `<ol class="ruled tasks" aria-label="The rest of today’s top 3">${top}</ol>` : ''}
+    ${bonus ? `<p class="group-label">Bonus</p><ol class="ruled tasks bonus" aria-label="Bonus tasks">${bonus}</ol>` : ''}
+    ${hint}`;
 }
 
 function levelRow() {
@@ -445,14 +448,19 @@ function complete(id, source) {
   const rank = items.findIndex((t) => t.id === id) + 1;
   const before = game();
   const wonBefore = L.isWin(state, today);
+  const clearedBefore = L.isCleared(state, today);
   L.completeTask(state, id, today);
   if (row) state.swipeHintSeen = true;
   persist();
   const after = game();
 
   const allDone = !L.currentTask(state, today);
+  const wonNow = !wonBefore && L.isWin(state, today);
+  const clearedNow = !clearedBefore && L.isCleared(state, today);
   let message = 'Done.';
-  if (!wonBefore && L.isWin(state, today)) message = 'You won the day!';
+  if (wonNow && clearedNow) message = 'You won the day and cleared your list!';
+  else if (wonNow) message = 'You won the day!';
+  else if (clearedNow) message = 'List cleared!';
   else if (allDone) message = items.length === 1 ? 'Done for today.' : `All ${items.length} done.`;
   else if (rank === 1) message = 'Your most important task is done.';
   message += ` +${after.xp - before.xp} XP.`;
@@ -465,7 +473,7 @@ function complete(id, source) {
     entering = !row && !reduceMotion.matches; // the current task only changes from the big button
     render();
     entering = false;
-    showToast(message, { undoId: id });
+    showToast(message, { undo: () => undoComplete(id) });
   };
   if (reduceMotion.matches) {
     finish();
@@ -478,26 +486,57 @@ function complete(id, source) {
   }
 }
 
+function undoComplete(id) {
+  L.undoTask(state, id);
+  persist();
+  render();
+}
+
 // ---------- Planner ----------
+
+// The draft of a date's list, made on first use: its slots, the leftovers offered to add
+// back, and how many slots show (three, plus any bonus ones added).
+function getDraft(date) {
+  const fresh = L.planDraft(state, date);
+  const draft = (drafts[date] ??= {
+    open: fresh.open.map((item) => ({ ...item })),
+    leftovers: fresh.leftovers.map((item) => ({ ...item })),
+    shown: 0,
+  });
+  // Tasks finished since this draft was started don't belong in it anymore.
+  draft.open = draft.open.filter((item) => !(item.id && state.tasks[item.id]?.done));
+  draft.leftovers = draft.leftovers.filter((item) => !state.tasks[item.id]?.done);
+  const done = fresh.done;
+  const room = L.MAX_TASKS - done.length;
+  while (draft.open.length < room) draft.open.push({ text: '' });
+  draft.open.length = room;
+  const lastFilled = draft.open.findLastIndex((item) => item.text.trim());
+  draft.shown = Math.min(room, Math.max(draft.shown, L.TOP - done.length, lastFilled + 1, 1));
+  return { draft, done, room };
+}
+
+// Puts a leftover or a Later task on a date's list: in the first empty slot, or a new bonus
+// slot. False when the list is full.
+function addToDraft(date, item) {
+  const { draft, room } = getDraft(date);
+  if (draft.open.some((slot) => slot.id === item.id)) return true;
+  let index = draft.open.findIndex((slot, i) => i < draft.shown && !slot.text.trim());
+  if (index < 0 && draft.shown < room) index = draft.shown++;
+  if (index < 0) return false;
+  draft.open[index] = { id: item.id, text: item.text };
+  draft.leftovers = draft.leftovers.filter((left) => left.id !== item.id);
+  return true;
+}
 
 function planView() {
   const date = planDate;
   const isToday = date === today;
-  const fresh = L.planDraft(state, date);
-  const draft = (drafts[date] ??= { open: fresh.open.map((item) => ({ ...item })) });
-
-  // Tasks finished since this draft was started don't belong in it anymore.
-  draft.open = draft.open.filter((item) => !(item.id && state.tasks[item.id]?.done));
-  const done = fresh.done;
-  const slots = L.MAX_TASKS - done.length;
-  while (draft.open.length < slots) draft.open.push({ text: '' });
-  draft.open.length = slots;
+  const { draft, done, room } = getDraft(date);
 
   const title = isToday ? 'Today' : date === tomorrow() ? 'Tomorrow' : weekday(date);
-  const words = ['no', 'one', 'two', 'three', 'four', 'five', 'six'];
   const hint = done.length
-    ? `${done.length} already done. Room for ${words[slots]} more, most important first.`
-    : 'Write up to six tasks, most important first.';
+    ? `${done.length} already done. Three is a full day, so add more only if there’s really time.`
+    : 'Three is a full day. Add a bonus task only if you’re sure there’ll be time.';
 
   const doneRows = done
     .map(
@@ -506,28 +545,30 @@ function planView() {
     )
     .join('');
 
-  const rows = draft.open
-    .map((item, i) => {
-      const rank = done.length + i + 1;
-      const onList = item.id ? L.daysOnList(state, item.id, today) : 0;
-      const nth = isToday ? onList : onList + 1;
-      return `
-        <li class="slot${rank === 1 ? ' first' : ''}">
-          <span class="rank">${rank}</span>
-          <div class="slot-field">
-            <textarea class="slot-input" data-index="${i}" rows="1"
-              aria-label="Task ${rank}" placeholder="${rank === 1 ? 'Most important task' : ''}"
-              maxlength="140" autocomplete="off" autocapitalize="sentences"
-              enterkeyhint="${i === slots - 1 ? 'done' : 'next'}">${esc(item.text)}</textarea>
-            ${item.id ? ageNote(nth) : ''}
-          </div>
-          <div class="slot-move">
-            <button type="button" class="icon-button" data-action="move" data-index="${i}" data-dir="-1" aria-label="Move task ${rank} up">${icons.up}</button>
-            <button type="button" class="icon-button" data-action="move" data-index="${i}" data-dir="1" aria-label="Move task ${rank} down">${icons.down}</button>
-          </div>
-        </li>`;
-    })
-    .join('');
+  const slotRow = (item, i) => {
+    const rank = done.length + i + 1;
+    const onList = item.id ? L.daysOnList(state, item.id, today) : 0;
+    const nth = isToday ? onList : onList + 1;
+    return `
+      <li class="slot${rank === 1 ? ' first' : ''}">
+        <span class="rank">${rank}</span>
+        <div class="slot-field">
+          <textarea class="slot-input" data-index="${i}" rows="1"
+            aria-label="Task ${rank}" placeholder="${rank === 1 ? 'Most important task' : ''}"
+            maxlength="140" autocomplete="off" autocapitalize="sentences"
+            enterkeyhint="${i === draft.shown - 1 ? 'done' : 'next'}">${esc(item.text)}</textarea>
+          ${item.id ? ageNote(nth) : ''}
+        </div>
+        <div class="slot-move">
+          <button type="button" class="icon-button" data-action="move" data-index="${i}" data-dir="-1" aria-label="Move task ${rank} up">${icons.up}</button>
+          <button type="button" class="icon-button" data-action="move" data-index="${i}" data-dir="1" aria-label="Move task ${rank} down">${icons.down}</button>
+        </div>
+      </li>`;
+  };
+  const visible = draft.open.slice(0, draft.shown).map(slotRow);
+  const topCount = Math.max(0, L.TOP - done.length);
+  const topRows = visible.slice(0, topCount).join('');
+  const bonusRows = visible.slice(topCount).join('');
 
   return `
     <section class="plan">
@@ -540,12 +581,42 @@ function planView() {
       ${isToday ? '' : reviewBlock()}
       <p class="hint">${hint}</p>
       ${doneRows ? `<ol class="ruled tasks planner-done" aria-label="Already done">${doneRows}</ol>` : ''}
-      <ol class="ruled planner">${rows}</ol>
+      ${topRows ? `<ol class="ruled planner">${topRows}</ol>` : ''}
+      ${bonusRows ? `<p class="group-label">Bonus, only if there’s time</p><ol class="ruled planner bonus">${bonusRows}</ol>` : ''}
+      ${draft.shown < room ? '<p class="add-slot"><button class="link" data-action="add-slot">Add a bonus task</button></p>' : ''}
+      ${stillOpenBlock(draft)}
       <div class="actions">
         <button class="button primary" data-action="save-plan">Save ${isToday ? 'today' : 'tomorrow'}’s list</button>
         <button class="link" data-action="cancel-plan">Cancel</button>
       </div>
     </section>`;
+}
+
+// Tasks that could go on this list: unfinished ones from the last list beyond its top 3, and
+// what's waiting in Later. Leftovers that aren't added go to Later when the list is saved.
+function stillOpenBlock(draft) {
+  const inDraft = new Set(draft.open.map((slot) => slot.id).filter(Boolean));
+  const later = L.laterTasks(state, today).filter((t) => !inDraft.has(t.id));
+  if (!draft.leftovers.length && !later.length) return '';
+  const row = (item) => `
+    <li class="pick">
+      <span class="text">${esc(item.text)}</span>
+      <button type="button" class="chip" data-action="pick" data-id="${esc(item.id)}" aria-label="Add ${esc(item.text)}">Add</button>
+    </li>`;
+  const laterShown = later.slice(0, 8);
+  const leftovers = draft.leftovers.length
+    ? `
+      <h2 class="subsection-title">Still open</h2>
+      <p class="picks-note">Not finished last time. Anything you don’t add goes to Later.</p>
+      <ul class="ruled picks-list">${draft.leftovers.map(row).join('')}</ul>`
+    : '';
+  const fromLater = later.length
+    ? `
+      <h2 class="subsection-title">From Later</h2>
+      <ul class="ruled picks-list">${laterShown.map(row).join('')}</ul>
+      ${later.length > laterShown.length ? `<p class="picks-note">And ${later.length - laterShown.length} more in Later.</p>` : ''}`
+    : '';
+  return `<section class="picks" aria-label="Tasks you could add">${leftovers}${fromLater}</section>`;
 }
 
 // A look back at today while planning tomorrow, so tomorrow's list fits what really gets done.
@@ -621,7 +692,10 @@ function savePlanFromDraft() {
     return;
   }
 
-  L.savePlan(state, date, today, draft.open, makeId);
+  const stashed = state.plans[date]
+    ? 0
+    : draft.leftovers.filter((item) => !draft.open.some((slot) => slot.id === item.id)).length;
+  L.savePlan(state, date, today, draft.open, makeId, { stash: draft.leftovers.map((item) => item.id) });
   delete drafts[date];
   persist();
   requestPersistence();
@@ -634,8 +708,71 @@ function savePlanFromDraft() {
     const { count } = L.streakInfo(state, today);
     message = `Tomorrow’s list is saved. ${count > 1 ? `That’s ${count} nights in a row.` : 'Your streak has started.'}`;
   }
+  if (stashed) message += ` ${stashed === 1 ? 'One task' : `${stashed} tasks`} moved to Later.`;
   go('today');
   showToast(message);
+}
+
+// ---------- Later ----------
+
+function laterView() {
+  const tasks = L.laterTasks(state, today);
+  const onToday = new Set(L.dayItems(state, today).map((t) => t.id));
+  const rows = tasks
+    .map(
+      (task) => `
+        <li class="swipe-row later-row" data-id="${esc(task.id)}" data-kind="later">
+          <span class="swipe-reveal" aria-hidden="true">${icons.check}Done</span>
+          <div class="swipe-content">
+            <button type="button" class="row-toggle" aria-expanded="false"><span class="text">${esc(task.text)}${
+              onToday.has(task.id) ? ' <span class="later-tag">On today’s list</span>' : ''
+            }</span></button>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="chip" data-action="later-plan" data-id="${esc(task.id)}" data-date="${tomorrow()}">Add to tomorrow</button>
+            <button type="button" class="chip" data-action="later-plan" data-id="${esc(task.id)}" data-date="${today}">Add to today</button>
+            <button type="button" class="chip" data-action="later-done" data-id="${esc(task.id)}">Mark done</button>
+            <button type="button" class="chip" data-action="later-delete" data-id="${esc(task.id)}">Delete</button>
+          </div>
+        </li>`,
+    )
+    .join('');
+  return `
+    <section class="later">
+      <header class="masthead">
+        <div>
+          <h1 class="title" tabindex="-1">Later</h1>
+          <p class="subtitle">Things to do someday, not necessarily tomorrow</p>
+        </div>
+      </header>
+      <form class="later-add" data-form="later">
+        <input id="later-input" class="later-input" type="text" maxlength="140" autocomplete="off"
+          autocapitalize="sentences" enterkeyhint="done" placeholder="Add something to do" aria-label="New task for later">
+        <button class="button" type="submit">Add</button>
+      </form>
+      ${
+        rows
+          ? `<ol class="ruled tasks later-list" aria-label="Tasks for later">${rows}</ol>
+             <p class="list-hint">Tap one to put it on a day’s list. Swipe it right when it’s done.</p>`
+          : '<p class="quiet">Nothing here yet. Add anything you want to get to someday, then pull it into a day’s list when you plan. Tasks you don’t carry over end up here too.</p>'
+      }
+    </section>`;
+}
+
+function completeLater(id, row) {
+  if (!state.tasks[id] || state.tasks[id].done) return;
+  L.completeTask(state, id, today);
+  persist();
+  const finish = () => {
+    render();
+    showToast('Done.', { undo: () => undoComplete(id) });
+  };
+  if (row && !reduceMotion.matches) {
+    row.classList.add('row-completing');
+    setTimeout(finish, 300);
+  } else {
+    finish();
+  }
 }
 
 // ---------- Progress ----------
@@ -963,14 +1100,16 @@ async function restoreBackup(file) {
 // ---------- Toast ----------
 
 let toastTimer;
+let toastUndo = null;
 
-function showToast(message, { undoId } = {}) {
+function showToast(message, { undo } = {}) {
+  toastUndo = undo ?? null;
   toastEl.innerHTML = `<span>${esc(message)}</span>${
-    undoId ? `<button class="toast-action" data-undo="${esc(undoId)}">Undo</button>` : ''
+    undo ? '<button class="toast-action" data-undo>Undo</button>' : ''
   }`;
   toastEl.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, undoId ? 6000 : 3200);
+  toastTimer = setTimeout(hideToast, undo ? 6000 : 3200);
 }
 
 function hideToast() {
@@ -987,7 +1126,7 @@ const swipeThreshold = (row) => Math.min(140, row.offsetWidth * 0.35);
 
 app.addEventListener('pointerdown', (event) => {
   const row = event.target.closest('.swipe-row');
-  if (!row || event.button !== 0 || event.target.closest('.row-done')) return;
+  if (!row || event.button !== 0 || event.target.closest('.row-done, .row-actions')) return;
   swipe = { row, x: event.clientX, y: event.clientY, dx: 0, active: false, pointer: event.pointerId };
 });
 
@@ -1018,7 +1157,8 @@ function endSwipe(event) {
   swipedAt = Date.now(); // so the click that follows a swipe doesn't count as a tap
   row.classList.remove('swiping');
   if (event.type === 'pointerup' && dx >= swipeThreshold(row)) {
-    complete(row.dataset.id, row);
+    if (row.dataset.kind === 'later') completeLater(row.dataset.id, row);
+    else complete(row.dataset.id, row);
   } else {
     row.style.removeProperty('--swipe');
     row.classList.remove('will-complete');
@@ -1101,6 +1241,48 @@ app.addEventListener('click', (event) => {
       );
       break;
     }
+    case 'add-slot': {
+      const { draft, room } = getDraft(planDate);
+      if (draft.shown < room) draft.shown++;
+      render();
+      app.querySelector(`.slot-input[data-index="${draft.shown - 1}"]`)?.focus();
+      break;
+    }
+    case 'pick': {
+      const id = el.dataset.id;
+      const item = drafts[planDate]?.leftovers.find((left) => left.id === id) ?? state.tasks[id];
+      if (item && !addToDraft(planDate, { id, text: item.text })) showToast('This list is full. Six is the most.');
+      render();
+      break;
+    }
+    case 'later-plan': {
+      const { id, date } = el.dataset;
+      const task = state.tasks[id];
+      if (!task) break;
+      if (!addToDraft(date, { id, text: task.text })) {
+        showToast(`${date === today ? 'Today’s' : 'Tomorrow’s'} list is full. Six is the most.`);
+        break;
+      }
+      go('plan', { date });
+      showToast('Added. Save the list to keep it there.');
+      break;
+    }
+    case 'later-done':
+      completeLater(el.dataset.id, el.closest('.swipe-row'));
+      break;
+    case 'later-delete': {
+      const removed = L.deleteLater(state, el.dataset.id);
+      persist();
+      render();
+      showToast('Deleted.', {
+        undo: () => {
+          L.restoreLater(state, removed);
+          persist();
+          render();
+        },
+      });
+      break;
+    }
     case 'reminders-test':
       runReminder(() => R.sendTest(), () => 'Test sent. It should arrive in a few seconds.');
       break;
@@ -1168,6 +1350,18 @@ function setDayEnd(hour) {
     .catch(() => {});
 }
 
+// Adding to Later.
+app.addEventListener('submit', (event) => {
+  const form = event.target.closest('[data-form="later"]');
+  if (!form) return;
+  event.preventDefault();
+  const input = form.querySelector('#later-input');
+  if (!L.addLater(state, input.value, today, makeId)) return;
+  persist();
+  render();
+  app.querySelector('#later-input')?.focus();
+});
+
 app.addEventListener('input', (event) => {
   const input = event.target.closest('.slot-input');
   const item = input && drafts[planDate]?.open[Number(input.dataset.index)];
@@ -1196,12 +1390,11 @@ tabs.addEventListener('click', (event) => {
 });
 
 toastEl.addEventListener('click', (event) => {
-  const button = event.target.closest('[data-undo]');
-  if (!button) return;
-  L.undoTask(state, button.dataset.undo);
-  persist();
+  if (!event.target.closest('[data-undo]') || !toastUndo) return;
+  const undo = toastUndo;
+  toastUndo = null;
   hideToast();
-  render();
+  undo();
 });
 
 importInput.addEventListener('change', () => {
@@ -1213,13 +1406,14 @@ importInput.addEventListener('change', () => {
 // Catch the 4am rollover and the start of the evening, whether the app comes back to the
 // foreground or just stays open. The planner is left alone mid-typing unless the day changed.
 let wasEvening = isEvening();
+const typing = () => view === 'plan' || (view === 'later' && !!app.querySelector('#later-input')?.value);
 function checkClock({ returning = false } = {}) {
   if (document.visibilityState !== 'visible') return;
   const before = today;
   refreshDay();
   const eveningChanged = isEvening() !== wasEvening;
   wasEvening = isEvening();
-  if (today !== before || (view !== 'plan' && (returning || eveningChanged))) render();
+  if (today !== before || (!typing() && (returning || eveningChanged))) render();
   if (today !== before || returning) R.syncStatus();
   if (returning) R.clearShown();
 }
@@ -1260,7 +1454,7 @@ if ('serviceWorker' in navigator) {
   const hadController = !!navigator.serviceWorker.controller;
   let updateReady = false;
   const reloadIfIdle = () => {
-    if (updateReady && view !== 'plan') location.reload();
+    if (updateReady && !typing()) location.reload();
   };
   navigator.serviceWorker
     .register('./sw.js', { updateViaCache: 'none' })
