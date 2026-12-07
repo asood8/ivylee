@@ -34,6 +34,7 @@ What works now:
 - **Three is a full day.** The planner shows three slots. Bonus tasks, up to six in all, are there only if there's really time, and they're shown apart from the top 3. Move tasks up or down to rank them.
 - **Leftovers don't pile up.** Tomorrow's list starts with today's top 3 unfinished tasks. Other leftovers are offered to add back, and the rest go to Later.
 - **Later.** A list of things to do someday, not necessarily tomorrow, like Google Tasks. Pull them into a day's list when you plan, or check them off directly.
+- **Repeating tasks.** Studying for a test all week? Tap "Repeat daily" under a task and pick its last day. It comes back on every day's list through that day, and each day you mark it done counts on its own. Done with it early? "Done for good" finishes it and stops it from coming back.
 - **Focus screen.** Your current task is shown big, with its rank. The rest of the list sits underneath.
 - **Satisfying check-offs.** Finishing a task crosses it out and rolls the number to the next one. Finishing #1 gets its own message. Mis-tapped? Undo.
 - **Out of order is fine.** Did #4 before #2? Swipe it right in the list, or tap it, to mark it done.
@@ -81,6 +82,7 @@ Coming next:
 - [x] XP, levels, winning the day, bosses and unlockable themes
 - [x] A look back at today when planning tomorrow
 - [x] Three-task days with bonus tasks, leftovers that don't pile up, and a Later list
+- [x] Repeating tasks with a last day, and finishing them early
 - [ ] Weekly fresh start, challenges and summary
 
 ## Running it locally

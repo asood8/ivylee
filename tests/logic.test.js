@@ -36,6 +36,9 @@ import {
   laterTasks,
   deleteLater,
   restoreLater,
+  finishRepeat,
+  repeatOf,
+  repeatsAfter,
 } from '../js/logic.js';
 
 let counter = 0;
@@ -432,4 +435,141 @@ test('clearing the whole list is worth a bonus', () => {
   const ids = state.plans['2026-12-06'].ids;
   for (const id of ids.slice(0, 3)) completeTask(state, id, '2026-12-06', at(27, 20));
   assert.equal(isCleared(state, '2026-12-06'), false, 'a bonus task is still open');
+});
+
+// ---------- Repeating tasks ----------
+
+const MON = '2026-12-07';
+const TUE = '2026-12-08';
+const WED = '2026-12-09';
+const THU = '2026-12-10';
+const FRI = '2026-12-11';
+const textsOn = (state, date) => dayItems(state, date).map((t) => t.text);
+
+test('a repeating task comes back every day through its last day, done or not', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [{ text: 'Study', until: THU }, ...texts('Essay')], makeId);
+  const monday = dayItems(state, MON)[0];
+  assert.equal(repeatOf(state, monday).until, THU);
+  completeTask(state, monday.id, MON);
+
+  // Tuesday's planner starts with a fresh copy, in the same place.
+  const draft = planDraft(state, TUE);
+  assert.deepEqual(draft.open.map((t) => t.text), ['Study', 'Essay']);
+  assert.equal(draft.open[0].id, undefined, 'a new copy, not Monday’s task');
+  savePlan(state, TUE, MON, draft.open, makeId);
+  const tuesday = dayItems(state, TUE)[0];
+  assert.notEqual(tuesday.id, monday.id);
+  assert.equal(tuesday.done, null);
+  assert.equal(dayItems(state, MON)[0].done, MON, 'Monday’s copy stays done');
+
+  // Tuesday's copy isn't done, and no list gets written: Wednesday still gets one copy.
+  assert.equal(rollOver(state, WED), true);
+  assert.deepEqual(textsOn(state, WED), ['Study', 'Essay']);
+  assert.equal(dayItems(state, WED)[0].id !== tuesday.id, true, 'missed copies don’t carry over');
+  assert.deepEqual(laterTasks(state, WED), [], 'or go to Later');
+
+  // Thursday is the last day; Friday has no copy.
+  rollOver(state, THU);
+  assert.deepEqual(textsOn(state, THU), ['Study', 'Essay']);
+  assert.equal(repeatsAfter(state, dayItems(state, THU)[0], THU), false);
+  assert.equal(repeatsAfter(state, dayItems(state, WED)[0], WED), true);
+  rollOver(state, FRI);
+  assert.deepEqual(textsOn(state, FRI), ['Essay']);
+  assert.deepEqual(laterTasks(state, FRI), []);
+});
+
+test('each day’s copy earns XP and counts toward winning, but never becomes a boss', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [{ text: 'Study', until: FRI }, ...texts('b', 'c')], makeId);
+  for (const day of [TUE, WED, THU]) {
+    savePlan(state, day, addDays(day, -1), [...planDraft(state, day).open, ...texts('x', 'y')], makeId);
+    for (const task of dayItems(state, day)) completeTask(state, task.id, day);
+    assert.equal(isWin(state, day), true);
+  }
+  const thursdayStudy = dayItems(state, THU)[0];
+  assert.equal(isBoss(state, thursdayStudy.id, THU), false);
+  assert.ok(dayXp(state, THU) > 0);
+});
+
+test('repeating tasks ride along past the top 3, and ones missing from the last list come back', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [...texts('a', 'b', 'c', 'd'), { text: 'Gym', until: FRI }], makeId);
+  let draft = planDraft(state, TUE);
+  assert.deepEqual(draft.open.map((t) => t.text), ['a', 'b', 'c', 'Gym']);
+  assert.deepEqual(draft.leftovers.map((t) => t.text), ['d']);
+
+  // Taken off Tuesday's list, it skips Tuesday but is back on Wednesday.
+  savePlan(state, TUE, MON, draft.open.slice(0, 3), makeId, { stash: [draft.leftovers[0].id] });
+  assert.deepEqual(textsOn(state, TUE), ['a', 'b', 'c']);
+  draft = planDraft(state, WED);
+  assert.deepEqual(draft.open.map((t) => t.text), ['a', 'b', 'c', 'Gym']);
+});
+
+test('lists already written pick up a new repeating task, and drop it when it ends sooner', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, texts('a'), makeId);
+  savePlan(state, TUE, MON, texts('b'), makeId);
+  savePlan(state, WED, MON, texts('c'), makeId);
+
+  // Made repeating on Monday's list, through Wednesday: Tuesday's and Wednesday's lists get it.
+  const open = planDraft(state, MON).open;
+  open[0].until = WED;
+  assert.equal(savePlan(state, MON, MON, open, makeId), true);
+  assert.deepEqual(textsOn(state, TUE), ['b', 'a']);
+  assert.deepEqual(textsOn(state, WED), ['c', 'a']);
+
+  // Renamed and cut back to Tuesday: Wednesday's copy goes, Tuesday's is renamed.
+  const again = planDraft(state, MON).open;
+  again[0].text = 'a2';
+  again[0].until = TUE;
+  savePlan(state, MON, MON, again, makeId);
+  assert.deepEqual(textsOn(state, TUE), ['b', 'a2']);
+  assert.deepEqual(textsOn(state, WED), ['c']);
+
+  // Saving without changes changes nothing.
+  assert.equal(savePlan(state, MON, MON, planDraft(state, MON).open, makeId), false);
+  assert.deepEqual(textsOn(state, TUE), ['b', 'a2']);
+});
+
+test('finishing a repeating task for good stops it, even from a list already written', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [{ text: 'Big assignment', until: THU }, ...texts('b')], makeId);
+  savePlan(state, TUE, MON, planDraft(state, TUE).open, makeId);
+  assert.deepEqual(textsOn(state, TUE), ['Big assignment', 'b']);
+
+  const copy = dayItems(state, MON)[0];
+  finishRepeat(state, copy.id, MON);
+  assert.equal(state.tasks[copy.id].done, MON, 'today’s copy counts as done');
+  assert.deepEqual(textsOn(state, TUE), ['b'], 'tomorrow’s copy is gone');
+  assert.deepEqual(planDraft(state, WED).open.map((t) => t.text), ['b']);
+  assert.equal(Object.values(state.tasks).filter((t) => t.text === 'Big assignment').length, 1);
+});
+
+test('turning repeat off in the planner makes it an ordinary task from that day on', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [{ text: 'Study', until: FRI }], makeId);
+  const draft = planDraft(state, TUE);
+  delete draft.open[0].until;
+  savePlan(state, TUE, MON, draft.open, makeId);
+  const tuesday = dayItems(state, TUE)[0];
+  assert.equal(repeatOf(state, tuesday), null);
+  assert.equal(repeatOf(state, dayItems(state, MON)[0]).until, MON, 'Monday was its last day');
+  // Unfinished, it carries over like any other task.
+  rollOver(state, WED);
+  assert.deepEqual(dayItems(state, WED).map((t) => t.id), [tuesday.id]);
+});
+
+test('a repeating task made on tomorrow’s list doesn’t reach back to today', () => {
+  const state = emptyState();
+  savePlan(state, TUE, MON, [{ text: 'Study', until: THU }], makeId);
+  assert.deepEqual(planDraft(state, MON).open, []);
+  assert.equal(repeatOf(state, dayItems(state, TUE)[0]).from, TUE);
+});
+
+test('backups with repeating tasks are accepted', () => {
+  const state = emptyState();
+  savePlan(state, MON, MON, [{ text: 'Study', until: THU }], makeId);
+  assert.equal(isValidState(JSON.parse(JSON.stringify(state))), true);
+  assert.equal(isValidState({ ...state, repeats: 'no' }), false);
 });

@@ -500,6 +500,17 @@ a {
   display: inline-flex;
 }
 
+/* A repeating task's row opens to two choices: done for today, or done for good. */
+.tasks:not(.later-list) .row-actions {
+  padding-left: calc(1.1em + 14px);
+}
+
+.for-good {
+  margin: 12px 0 0;
+  color: var(--ink-soft);
+  font-size: 15px;
+}
+
 .list-hint {
   margin: 10px 0 0;
   color: var(--ink-soft);
@@ -582,7 +593,8 @@ a {
   font-size: 14px;
 }
 
-.later-tag {
+.later-tag,
+.tag {
   margin-left: 6px;
   color: var(--ink-soft);
   font-size: 13px;
@@ -816,8 +828,48 @@ a {
   opacity: 0.6;
 }
 
-.slot-field .age {
-  margin: -10px 0 12px;
+/* Under a task: how long it's been carried, and whether it repeats. */
+.slot-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: -10px 0 10px;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.slot.is-empty .slot-meta {
+  display: none;
+}
+
+.slot-meta .age {
+  margin: 0;
+  font-size: 14px;
+}
+
+.quiet-link {
+  padding: 2px 0;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.repeat-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.repeat-until {
+  min-height: 32px;
+  padding: 3px 8px;
+  border: 1.5px solid var(--accent);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--accent-text);
+  font-weight: 650;
 }
 
 .slot-move {

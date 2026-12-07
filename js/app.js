@@ -33,6 +33,7 @@ const format = (date, options) => new Intl.DateTimeFormat(undefined, options).fo
 const weekday = (date) => format(date, { weekday: 'long' });
 const monthDay = (date) => format(date, { month: 'long', day: 'numeric' });
 const fullDate = (date) => format(date, { weekday: 'long', month: 'long', day: 'numeric' });
+const shortDate = (date) => format(date, { weekday: 'short', month: 'short', day: 'numeric' });
 const plural = (n, one, many) => (n === 1 ? one : many);
 const tomorrow = () => L.addDays(today, 1);
 const dayEnd = () => L.dayStartHour(state);
@@ -71,7 +72,7 @@ function persist() {
 // carrying over unfinished tasks.
 function refreshDay() {
   today = L.logicalToday(new Date(), dayEnd());
-  if (L.rollOver(state, today)) persist();
+  if (L.rollOver(state, today, makeId)) persist();
 }
 
 // ---------- Rendering ----------
@@ -231,9 +232,14 @@ function todayView() {
       </div>`);
   }
   if (plan?.auto) {
+    const repeating = items.some((t) => t.series);
+    const carried = items.some((t) => !t.series);
+    let what = 'yesterday’s unfinished tasks carried over';
+    if (repeating && carried) what = 'today’s list has yesterday’s unfinished tasks and your repeating ones';
+    else if (repeating) what = 'today’s list has your repeating tasks';
     notes.push(`
       <div class="note">
-        <p>No list was written last night, so yesterday’s unfinished tasks carried over.</p>
+        <p>No list was written last night, so ${what}.</p>
         <button class="link" data-action="edit-today">Edit</button>
       </div>`);
   }
@@ -298,11 +304,32 @@ function focusBlock(items, current) {
         <h2 class="focus-task" id="focus-task">
           <span class="sr-only">Task ${rank} of ${items.length}: </span><span class="strike">${esc(current.text)}</span>
         </h2>
-        ${ageNote(L.daysOnList(state, current.id, today))}
+        ${current.series ? repeatNote(current) : ageNote(L.daysOnList(state, current.id, today))}
         <button class="button primary" data-action="complete" data-id="${esc(current.id)}">Mark done</button>
+        ${
+          L.repeatsAfter(state, current, today)
+            ? `<p class="for-good">Finished it early? <button class="link" data-action="finish-repeat" data-id="${esc(current.id)}">Done for good</button></p>`
+            : ''
+        }
         ${snoozeRow(rank)}
       </div>
     </section>`;
+}
+
+// Under a repeating task: how long it keeps coming back.
+function repeatNote(task) {
+  const repeat = L.repeatOf(state, task);
+  if (!repeat) return '';
+  if (repeat.until <= today) return '<p class="age">Repeating task. Today is the last day.</p>';
+  return `<p class="age">Repeats every day through ${fullDate(repeat.until)}.</p>`;
+}
+
+function repeatTag(task) {
+  const repeat = L.repeatOf(state, task);
+  if (!repeat) return '';
+  if (repeat.until <= today) return ' <span class="tag">Last day</span>';
+  const soon = repeat.until <= L.addDays(today, 6);
+  return ` <span class="tag">Daily through ${format(repeat.until, soon ? { weekday: 'short' } : { month: 'short', day: 'numeric' })}</span>`;
 }
 
 function finishedBlock(items) {
@@ -326,16 +353,24 @@ function restOfList(items, current) {
         </li>`;
     }
     // Not done yet: swipe it right, or tap it and then "Mark done", to finish it out of order.
-    const boss = L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : '';
+    // A repeating task can also be finished for good from there.
+    const tag = task.series ? repeatTag(task) : L.isBoss(state, task.id, today) ? ' <span class="boss-tag">Boss</span>' : '';
+    const done = `<button type="button" class="row-done" data-action="complete" data-id="${esc(task.id)}">Mark done</button>`;
+    const forGood = L.repeatsAfter(state, task, today);
     return `
       <li class="swipe-row" data-id="${esc(task.id)}">
         <span class="swipe-reveal" aria-hidden="true">${icons.check}Done</span>
         <div class="swipe-content">
           <button type="button" class="row-toggle" aria-expanded="false">
-            <span class="rank">${rank}</span><span class="text">${esc(task.text)}${boss}</span>
+            <span class="rank">${rank}</span><span class="text">${esc(task.text)}${tag}</span>
           </button>
-          <button type="button" class="row-done" data-action="complete" data-id="${esc(task.id)}">Mark done</button>
+          ${forGood ? '' : done}
         </div>
+        ${
+          forGood
+            ? `<div class="row-actions">${done}<button type="button" class="chip" data-action="finish-repeat" data-id="${esc(task.id)}">Done for good</button></div>`
+            : ''
+        }
       </li>`;
   };
   const entries = items.map((task, i) => ({ task, rank: i + 1 })).filter(({ task }) => task !== current);
@@ -428,7 +463,7 @@ function eveningBlock(items, current, tomorrowPlanned, streak) {
   if (!isEvening() && !allDone) return '';
   const line = streak.count
     ? `Write tomorrow’s list tonight to make it ${streak.count + 1} nights in a row.`
-    : 'Before the day ends, write down tomorrow’s six.';
+    : 'Before the day ends, write tomorrow’s list.';
   return `
     <section class="evening">
       <p>${line}</p>
@@ -437,8 +472,9 @@ function eveningBlock(items, current, tomorrowPlanned, streak) {
 }
 
 // Marks a task done, from the big "Mark done" button or from a row in the rest of the list
-// (swiped, or tapped and then "Mark done").
-function complete(id, source) {
+// (swiped, or tapped and then "Mark done"). `forGood` also stops a repeating task, for one
+// finished early.
+function complete(id, source, { forGood = false } = {}) {
   const task = state.tasks[id];
   if (!task || task.done) return;
   if (source?.tagName === 'BUTTON') source.disabled = true;
@@ -449,7 +485,14 @@ function complete(id, source) {
   const before = game();
   const wonBefore = L.isWin(state, today);
   const clearedBefore = L.isCleared(state, today);
-  L.completeTask(state, id, today);
+  const comesBack = !forGood && L.repeatsAfter(state, task, today);
+  const snapshot = forGood ? structuredClone(state) : null;
+  if (forGood) {
+    L.finishRepeat(state, id, today);
+    syncDrafts();
+  } else {
+    L.completeTask(state, id, today);
+  }
   if (row) state.swipeHintSeen = true;
   persist();
   const after = game();
@@ -463,6 +506,8 @@ function complete(id, source) {
   else if (clearedNow) message = 'List cleared!';
   else if (allDone) message = items.length === 1 ? 'Done for today.' : `All ${items.length} done.`;
   else if (rank === 1) message = 'Your most important task is done.';
+  if (forGood) message += ' It won’t come back.';
+  else if (comesBack) message += ' It’ll be back tomorrow.';
   message += ` +${after.xp - before.xp} XP.`;
   if (after.level > before.level) {
     const unlocked = L.THEMES.find((t) => t.level === after.level);
@@ -473,7 +518,7 @@ function complete(id, source) {
     entering = !row && !reduceMotion.matches; // the current task only changes from the big button
     render();
     entering = false;
-    showToast(message, { undo: () => undoComplete(id) });
+    showToast(message, { undo: snapshot ? () => restoreSnapshot(snapshot) : () => undoComplete(id) });
   };
   if (reduceMotion.matches) {
     finish();
@@ -489,6 +534,13 @@ function complete(id, source) {
 function undoComplete(id) {
   L.undoTask(state, id);
   persist();
+  render();
+}
+
+function restoreSnapshot(snapshot) {
+  state = snapshot;
+  persist();
+  syncDrafts();
   render();
 }
 
@@ -519,13 +571,30 @@ function getDraft(date) {
 // slot. False when the list is full.
 function addToDraft(date, item) {
   const { draft, room } = getDraft(date);
-  if (draft.open.some((slot) => slot.id === item.id)) return true;
+  if (item.id && draft.open.some((slot) => slot.id === item.id)) return true;
   let index = draft.open.findIndex((slot, i) => i < draft.shown && !slot.text.trim());
   if (index < 0 && draft.shown < room) index = draft.shown++;
   if (index < 0) return false;
-  draft.open[index] = { id: item.id, text: item.text };
-  draft.leftovers = draft.leftovers.filter((left) => left.id !== item.id);
+  draft.open[index] = { ...item };
+  if (item.id) draft.leftovers = draft.leftovers.filter((left) => left.id !== item.id);
   return true;
+}
+
+// After a repeating task is added, changed or stopped, brings unsaved lists for other days
+// in line with it.
+function syncDrafts(except) {
+  for (const [date, draft] of Object.entries(drafts)) {
+    if (date === except) continue;
+    const fresh = L.planDraft(state, date).open.filter((item) => item.series);
+    draft.open = draft.open.map((item) => {
+      if (!item.series) return item;
+      const match = fresh.find((other) => other.series === item.series);
+      return match ? { ...item, text: match.text, until: match.until } : { text: '' };
+    });
+    for (const item of fresh) {
+      if (!draft.open.some((slot) => slot.series === item.series)) addToDraft(date, item);
+    }
+  }
 }
 
 function planView() {
@@ -547,17 +616,15 @@ function planView() {
 
   const slotRow = (item, i) => {
     const rank = done.length + i + 1;
-    const onList = item.id ? L.daysOnList(state, item.id, today) : 0;
-    const nth = isToday ? onList : onList + 1;
     return `
-      <li class="slot${rank === 1 ? ' first' : ''}">
+      <li class="slot${rank === 1 ? ' first' : ''}${item.text.trim() ? '' : ' is-empty'}">
         <span class="rank">${rank}</span>
         <div class="slot-field">
           <textarea class="slot-input" data-index="${i}" rows="1"
             aria-label="Task ${rank}" placeholder="${rank === 1 ? 'Most important task' : ''}"
             maxlength="140" autocomplete="off" autocapitalize="sentences"
             enterkeyhint="${i === draft.shown - 1 ? 'done' : 'next'}">${esc(item.text)}</textarea>
-          ${item.id ? ageNote(nth) : ''}
+          <div class="slot-meta">${slotMeta(item, i)}</div>
         </div>
         <div class="slot-move">
           <button type="button" class="icon-button" data-action="move" data-index="${i}" data-dir="-1" aria-label="Move task ${rank} up">${icons.up}</button>
@@ -590,6 +657,35 @@ function planView() {
         <button class="link" data-action="cancel-plan">Cancel</button>
       </div>
     </section>`;
+}
+
+// The line under a task in the planner: how long it's been carried, and whether it repeats.
+function slotMeta(item, i) {
+  if (item.until) {
+    return `
+      <label class="repeat-line">Every day through
+        <select class="repeat-until" data-index="${i}">${untilOptions(planDate, item.until)}</select>
+      </label>
+      <button type="button" class="link quiet-link" data-action="repeat-off" data-index="${i}">${
+        item.series ? 'Stop repeating' : 'Don’t repeat'
+      }</button>`;
+  }
+  let age = '';
+  if (item.id && !item.series) {
+    const onList = L.daysOnList(state, item.id, today);
+    age = ageNote(planDate === today ? onList : onList + 1);
+  }
+  return `${age}<button type="button" class="link quiet-link" data-action="repeat-on" data-index="${i}">Repeat daily</button>`;
+}
+
+// Last days to choose from for a repeating task: up to eight weeks out.
+function untilOptions(date, selected) {
+  const days = Array.from({ length: 56 }, (_, n) => L.addDays(date, n + 1));
+  if (!days.includes(selected)) days.push(selected);
+  return days
+    .sort()
+    .map((day) => `<option value="${day}"${day === selected ? ' selected' : ''}>${shortDate(day)}</option>`)
+    .join('');
 }
 
 // Tasks that could go on this list: unfinished ones from the last list beyond its top 3, and
@@ -663,6 +759,7 @@ function updateMoveButtons() {
   const filled = open.map((item) => item.text.trim() !== '');
   const lastFilled = filled.lastIndexOf(true);
   app.querySelectorAll('.slot').forEach((row, i) => {
+    row.classList.toggle('is-empty', !filled[i]);
     row.querySelector('.slot-move').classList.toggle('is-empty', !filled[i]);
     const [up, down] = row.querySelectorAll('.icon-button');
     up.disabled = i === 0;
@@ -695,8 +792,11 @@ function savePlanFromDraft() {
   const stashed = state.plans[date]
     ? 0
     : draft.leftovers.filter((item) => !draft.open.some((slot) => slot.id === item.id)).length;
-  L.savePlan(state, date, today, draft.open, makeId, { stash: draft.leftovers.map((item) => item.id) });
+  const repeatsChanged = L.savePlan(state, date, today, draft.open, makeId, {
+    stash: draft.leftovers.map((item) => item.id),
+  });
   delete drafts[date];
+  if (repeatsChanged) syncDrafts();
   persist();
   requestPersistence();
   R.syncStatus();
@@ -1208,6 +1308,27 @@ app.addEventListener('click', (event) => {
     case 'complete':
       complete(el.dataset.id, el);
       break;
+    case 'finish-repeat':
+      complete(el.dataset.id, el, { forGood: true });
+      break;
+    case 'repeat-on':
+    case 'repeat-off': {
+      const index = Number(el.dataset.index);
+      const item = drafts[planDate]?.open[index];
+      if (!item) break;
+      if (el.dataset.action === 'repeat-off') {
+        delete item.until;
+      } else {
+        const known = state.repeats?.[item.series];
+        item.until = known && known.until > planDate ? known.until : L.addDays(planDate, 6);
+      }
+      render();
+      const next = app.querySelector(
+        el.dataset.action === 'repeat-on' ? `.repeat-until[data-index="${index}"]` : `[data-action="repeat-on"][data-index="${index}"]`,
+      );
+      if (!isIOS) next?.focus();
+      break;
+    }
     case 'move':
       move(Number(el.dataset.index), Number(el.dataset.dir));
       break;
@@ -1334,6 +1455,9 @@ app.addEventListener('change', (event) => {
     );
   } else if (id === 'day-end') {
     setDayEnd(Number(value));
+  } else if (event.target.classList.contains('repeat-until')) {
+    const item = drafts[planDate]?.open[Number(event.target.dataset.index)];
+    if (item && value) item.until = value;
   }
 });
 
@@ -1370,8 +1494,13 @@ app.addEventListener('input', (event) => {
   if (input.value.includes('\n')) input.value = input.value.replace(/\s*\n\s*/g, ' ');
   item.text = input.value;
   fitToText(input);
-  // Clearing a carried task and typing something else makes a new task.
-  if (!input.value.trim()) delete item.id;
+  // Clearing a carried or repeating task and typing something else makes a new task.
+  if (!input.value.trim() && (item.id || item.series || item.until)) {
+    delete item.id;
+    delete item.series;
+    delete item.until;
+    input.closest('.slot').querySelector('.slot-meta').innerHTML = slotMeta(item, Number(input.dataset.index));
+  }
   updateMoveButtons();
 });
 

@@ -5,7 +5,11 @@
 //   tasks: { [id]: { id, text, created: 'YYYY-MM-DD', done: 'YYYY-MM-DD' | null } }
 //   plans: { [date]: { ids: [taskId, ...] in rank order, plannedOn: 'YYYY-MM-DD', auto?: true } }
 //   later: [taskId, ...], newest first: things to do someday, not on a day's list yet
-// A task can appear on several days' plans when it carries over.
+//   repeats: { [id]: { id, text, from: 'YYYY-MM-DD', until: 'YYYY-MM-DD' } }: tasks that go on
+//     every day's list from `from` through `until`. Each day gets its own copy, a task with
+//     `series: id`, so each day's copy is finished, and scored, on its own.
+// A task can appear on several days' plans when it carries over. Copies of repeating tasks
+// never carry over: the next day gets a fresh copy instead.
 
 export const MAX_TASKS = 6;
 // By default the app's day ends at 4am, so planning at 1am still counts as "tonight".
@@ -23,6 +27,7 @@ export function emptyState() {
     installHintDismissed: false,
     dayStartHour: DAY_START_HOUR,
     later: [],
+    repeats: {},
   };
 }
 
@@ -91,70 +96,91 @@ export function latestPlanBefore(state, date) {
   return earlier.length ? earlier[earlier.length - 1] : null;
 }
 
-function unfinishedIds(state, date) {
-  return dayItems(state, date).filter((t) => !t.doneThatDay).map((t) => t.id);
-}
-
-// If there's no list for today, carry over what's unfinished from the last list.
-// Returns true if anything changed.
-export function rollOver(state, today) {
+// If there's no list for today, carry over what's unfinished from the last list, plus
+// today's copies of repeating tasks. Returns true if anything changed.
+export function rollOver(state, today, makeId = fallbackId) {
   // A carried-over list for a day that hasn't started yet means the clock went back:
   // the day end was moved later, or the phone changed time zone. Undo it.
   let changed = false;
   for (const [date, plan] of Object.entries(state.plans)) {
     if (plan.auto && date > today) {
       delete state.plans[date];
+      for (const id of plan.ids) dropCopy(state, id);
       changed = true;
     }
   }
   if (pruneLater(state, today)) changed = true;
   if (state.plans[today]) return changed;
-  const prev = latestPlanBefore(state, today);
-  if (!prev) return changed;
-  const unfinished = unfinishedIds(state, prev);
-  if (!unfinished.length) return changed;
+  const { open, leftovers } = planDraft(state, today);
+  if (!open.length) return changed;
   // Only the top 3 come along; a full list of leftovers is how a day starts out behind.
-  state.plans[today] = { ids: unfinished.slice(0, TOP), plannedOn: today, auto: true };
-  for (const id of unfinished.slice(TOP)) addToLater(state, id);
+  const ids = open.map((item) => item.id ?? newCopy(state, item.series, today, makeId));
+  state.plans[today] = { ids, plannedOn: today, auto: true };
+  for (const item of leftovers) addToLater(state, item.id);
   return true;
 }
 
-// What the planner starts with for a date: the existing list, or else the top 3 unfinished
-// tasks from the latest earlier list. Any other unfinished ones are `leftovers`, offered
-// to add back rather than filled in.
+// What the planner starts with for a date: the existing list, or else a new one made from
+// the latest earlier list: its unfinished tasks and its repeating ones, in the same order,
+// up to the top 3. Repeating tasks always come along, finished or not, and so do ones that
+// weren't on that list. Any other unfinished tasks are `leftovers`, offered to add back
+// rather than filled in.
 export function planDraft(state, date) {
+  const repeats = state.repeats ?? {};
   if (state.plans[date]) {
     const items = dayItems(state, date);
     return {
       done: items.filter((t) => t.doneThatDay),
-      open: items.filter((t) => !t.doneThatDay).map((t) => ({ id: t.id, text: t.text })),
+      open: items
+        .filter((t) => !t.doneThatDay)
+        .map((t) => {
+          const repeat = repeats[t.series];
+          return repeat ? { id: t.id, text: t.text, series: repeat.id, until: repeat.until } : { id: t.id, text: t.text };
+        }),
       leftovers: [],
     };
   }
   const prev = latestPlanBefore(state, date);
-  const unfinished = prev
-    ? unfinishedIds(state, prev).map((id) => ({ id, text: state.tasks[id].text }))
-    : [];
-  return { done: [], open: unfinished.slice(0, TOP), leftovers: unfinished.slice(TOP) };
+  const candidates = [];
+  const added = new Set();
+  const addRepeat = (repeat) => {
+    if (!repeat || added.has(repeat.id) || !repeatsOn(repeat, date)) return;
+    added.add(repeat.id);
+    candidates.push({ text: repeat.text, series: repeat.id, until: repeat.until });
+  };
+  for (const task of prev ? dayItems(state, prev) : []) {
+    if (task.series) addRepeat(repeats[task.series]);
+    else if (!task.doneThatDay) candidates.push({ id: task.id, text: task.text });
+  }
+  for (const repeat of Object.values(repeats)) addRepeat(repeat);
+  const open = candidates.filter((item, i) => i < TOP || item.series).slice(0, MAX_TASKS);
+  const leftovers = candidates.filter((item, i) => i >= TOP && !item.series);
+  return { done: [], open, leftovers };
 }
 
-// Save a list. `open` is [{ id?, text }] in rank order; tasks already done that day stay first.
+// Save a list. `open` is [{ id?, text, series?, until? }] in rank order; tasks already done
+// that day stay first. An item with `until` repeats every day through that date; a repeating
+// one without it stops repeating and stays on this list as a one-off task.
 // `stash` lists leftovers that weren't added back: on a new list, they go to Later.
 // Tasks that make it onto the list leave Later.
+// Returns true if a repeating task was added, changed or stopped.
 export function savePlan(state, date, today, open, makeId, { stash = [] } = {}) {
   const existing = state.plans[date];
   const ids = dayItems(state, date).filter((t) => t.doneThatDay).map((t) => t.id);
+  const changes = [];
   for (const item of open) {
     const text = item.text.trim();
     if (!text || ids.length >= MAX_TASKS) continue;
-    if (item.id && state.tasks[item.id]) {
-      state.tasks[item.id].text = text;
-      if (!ids.includes(item.id)) ids.push(item.id);
+    let id = item.id;
+    if (id && state.tasks[id]) {
+      state.tasks[id].text = text;
     } else {
-      const id = makeId();
+      id = makeId();
       state.tasks[id] = { id, text, created: today, done: null };
-      ids.push(id);
     }
+    if (!ids.includes(id)) ids.push(id);
+    const change = setRepeat(state, state.tasks[id], item, date, makeId);
+    if (change) changes.push(change);
   }
   if (!existing) {
     for (const id of stash) {
@@ -162,11 +188,116 @@ export function savePlan(state, date, today, open, makeId, { stash = [] } = {}) 
     }
   }
   state.later = (state.later ?? []).filter((id) => !ids.includes(id));
-  if (!ids.length) {
-    delete state.plans[date];
-    return;
+  if (!ids.length) delete state.plans[date];
+  else state.plans[date] = { ids, plannedOn: existing ? existing.plannedOn : today };
+  // A copy taken off its list isn't kept anywhere else.
+  for (const id of existing?.ids ?? []) if (!ids.includes(id)) dropCopy(state, id);
+  for (const { repeat, oldUntil } of changes) syncRepeat(state, repeat, date, oldUntil, today, makeId);
+  return changes.length > 0;
+}
+
+// ---------- Repeating tasks ----------
+
+const fallbackId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+function repeatsOn(repeat, date) {
+  return repeat.from <= date && date <= repeat.until;
+}
+
+// The repeating task a task is a copy of, if it is one.
+export function repeatOf(state, task) {
+  return (task?.series && state.repeats?.[task.series]) || null;
+}
+
+// Whether a copy of a repeating task will be back after `date`.
+export function repeatsAfter(state, task, date) {
+  const repeat = repeatOf(state, task);
+  return !!repeat && repeat.until > date;
+}
+
+function newCopy(state, series, today, makeId) {
+  const id = makeId();
+  state.tasks[id] = { id, text: state.repeats[series].text, created: today, done: null, series };
+  return id;
+}
+
+// Deletes an unfinished copy of a repeating task that's no longer on any list.
+function dropCopy(state, id) {
+  const task = state.tasks[id];
+  if (!task?.series || task.done) return;
+  if (Object.values(state.plans).some((plan) => plan.ids.includes(id))) return;
+  delete state.tasks[id];
+}
+
+// Applies a planner item's repeat setting to its task. Returns what changed, if anything.
+function setRepeat(state, task, item, date, makeId) {
+  state.repeats ??= {};
+  const known = state.repeats[task.series] ?? state.repeats[item.series];
+  if (item.until) {
+    const until = item.until > date ? item.until : date;
+    let repeat = known;
+    let oldUntil;
+    if (!repeat) {
+      repeat = { id: makeId(), text: task.text, from: date, until };
+      state.repeats[repeat.id] = repeat;
+      oldUntil = date;
+    } else {
+      oldUntil = repeat.until;
+      if (repeat.until === until && repeat.text === task.text) {
+        task.series = repeat.id;
+        return null;
+      }
+    }
+    task.series = repeat.id;
+    repeat.text = task.text;
+    repeat.until = until;
+    return { repeat, oldUntil };
   }
-  state.plans[date] = { ids, plannedOn: existing ? existing.plannedOn : today };
+  if (!known) return null;
+  // Stopped: this one becomes an ordinary task, and the repeat ends the day before.
+  delete task.series;
+  const oldUntil = known.until;
+  const dayBefore = addDays(date, -1);
+  if (known.until > dayBefore) known.until = dayBefore; // before `from` if stopped on its first day: no days left
+  return { repeat: known, oldUntil };
+}
+
+// Brings lists after `date` that were already written in line with a repeating task that
+// was just added, moved or stopped: copies go on days it now reaches (at the end of the
+// list, if there's room) and come off days it no longer does. Unfinished copies pick up
+// a new name.
+function syncRepeat(state, repeat, date, oldUntil, today, makeId) {
+  for (const [day, plan] of Object.entries(state.plans)) {
+    if (day <= date) continue;
+    const copy = plan.ids.find((id) => state.tasks[id]?.series === repeat.id);
+    if (day > repeat.until || day < repeat.from) {
+      if (copy && !state.tasks[copy].done) removeFromPlan(state, day, copy);
+    } else if (!copy) {
+      if (day > oldUntil && plan.ids.length < MAX_TASKS) plan.ids.push(newCopy(state, repeat.id, today, makeId));
+    } else if (!state.tasks[copy].done) {
+      state.tasks[copy].text = repeat.text;
+    }
+  }
+}
+
+function removeFromPlan(state, day, id) {
+  const plan = state.plans[day];
+  plan.ids = plan.ids.filter((other) => other !== id);
+  if (!plan.ids.length) delete state.plans[day];
+  dropCopy(state, id);
+}
+
+// Finishes a repeating task for good: today's copy is done, and it won't come back.
+export function finishRepeat(state, id, today, now = Date.now()) {
+  completeTask(state, id, today, now);
+  const repeat = repeatOf(state, state.tasks[id]);
+  if (!repeat || repeat.until <= today) return;
+  repeat.until = today;
+  for (const day of Object.keys(state.plans)) {
+    if (day <= today) continue;
+    const copy = state.plans[day].ids.find((other) => state.tasks[other]?.series === repeat.id);
+    if (copy && !state.tasks[copy].done) removeFromPlan(state, day, copy);
+  }
 }
 
 // ---------- Later: things to do someday ----------
@@ -378,8 +509,9 @@ export function earlyBonus(doneAt, startHour = DAY_START_HOUR) {
   return 1;
 }
 
+// Copies of repeating tasks are new each day, so they're never bosses.
 export function isBoss(state, id, date) {
-  return daysOnList(state, id, date) >= BOSS_DAYS;
+  return !state.tasks[id]?.series && daysOnList(state, id, date) >= BOSS_DAYS;
 }
 
 // XP for one finished task: more for higher ranks, earlier finishes and bosses.
@@ -475,6 +607,7 @@ export function isValidState(data) {
     typeof data.tasks === 'object' &&
     typeof data.plans === 'object' &&
     Object.values(data.plans).every((p) => p && Array.isArray(p.ids) && typeof p.plannedOn === 'string') &&
-    (data.later === undefined || Array.isArray(data.later))
+    (data.later === undefined || Array.isArray(data.later)) &&
+    (data.repeats === undefined || (!!data.repeats && typeof data.repeats === 'object'))
   );
 }
